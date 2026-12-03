@@ -1,0 +1,10 @@
+{
+  "name": "fbterm-bridge",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun src/terminal.ts",
+    "install-host": "bun src/install.ts",
+    "test": "bun test"
+  }
+}

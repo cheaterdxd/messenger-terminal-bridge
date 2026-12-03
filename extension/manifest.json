@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Messenger Terminal Bridge",
+  "version": "0.1.0",
+  "description": "Read and reply to Messenger conversations from a local terminal.",
+  "permissions": ["nativeMessaging"],
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.facebook.com/messages*",
+        "https://www.messenger.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
