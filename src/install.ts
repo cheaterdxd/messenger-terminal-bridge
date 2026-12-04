@@ -1,42 +1,43 @@
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { chmod, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { HOST_NAME } from "./shared.ts";
+import { getBridgePaths, makeHostLauncher, WINDOWS_REGISTRY_KEY } from "./platform.ts";
 
-const extensionId = process.argv[2];
-if (!extensionId || !/^[a-p]{32}$/.test(extensionId)) {
-  console.error("Usage: bun run install-host -- <chrome-extension-id>");
-  console.error("Load the unpacked extension first, then copy its ID from chrome://extensions.");
-  process.exit(2);
+export async function installHost(extensionId: string, options: { binaryDirectory?: string } = {}) {
+  if (!/^[a-p]{32}$/.test(extensionId)) throw new Error("Supply the exact 32-character extension ID from chrome://extensions.");
+  const { isWindows, stateDir, configPath, hostPath, manifestPath } = getBridgePaths();
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  if (!isWindows) await chmod(stateDir, 0o700);
+  await mkdir(dirname(manifestPath), { recursive: true, mode: 0o700 });
+  let oldConfig: any;
+  try { oldConfig = JSON.parse(await readFile(configPath, "utf8")); }
+  catch (error: any) { if (error.code !== "ENOENT") throw new Error("Existing host config is invalid; inspect it rather than overwriting it."); }
+  if (oldConfig?.extensionId && oldConfig.extensionId !== extensionId) throw new Error("A different extension ID is already registered. Uninstall that registration before replacing it.");
+  let installedHost = hostPath;
+  if (options.binaryDirectory) {
+    const bin = join(stateDir, "bin");
+    await mkdir(bin, { recursive: true, mode: 0o700 });
+    for (const name of [isWindows ? "fbterm.exe" : "fbterm", isWindows ? "fbterm-native-host.exe" : "fbterm-native-host"]) {
+      const source = join(options.binaryDirectory, name);
+      const destination = join(bin, name);
+      const normalized = (path: string) => isWindows ? resolve(path).toLowerCase() : resolve(path);
+      if (normalized(source) !== normalized(destination)) await copyFile(source, destination);
+      if (!isWindows) await chmod(destination, 0o700);
+    }
+    installedHost = join(bin, isWindows ? "fbterm-native-host.exe" : "fbterm-native-host");
+    console.log(`Installed binaries under ${bin}. Add this directory to PATH manually if desired.`);
+  } else {
+    const launcher = makeHostLauncher(isWindows, process.execPath, resolve(import.meta.dir, "native-host.ts"));
+    await writeFile(hostPath, launcher, { mode: 0o700 });
+    if (!isWindows) await chmod(hostPath, 0o700);
+  }
+  await writeFile(configPath, JSON.stringify({ extensionId }, null, 2) + "\n", { mode: 0o600 });
+  await writeFile(manifestPath, JSON.stringify({ name: HOST_NAME, description: "Local Messenger bridge", path: installedHost, type: "stdio", allowed_origins: [`chrome-extension://${extensionId}/`] }, null, 2) + "\n", { mode: 0o600 });
+  if (!isWindows) await chmod(manifestPath, 0o600);
+  if (isWindows) {
+    const result = Bun.spawnSync(["reg.exe", "add", WINDOWS_REGISTRY_KEY, "/ve", "/t", "REG_SZ", "/d", manifestPath, "/f"]);
+    if (result.exitCode !== 0) throw new Error("Failed to register the native host in HKCU.");
+  }
+  console.log(`Installed native host: ${manifestPath}\nNext: start the daemon, open chat, and reload Messenger.`);
 }
-const bun = process.execPath;
-const root = resolve(import.meta.dir, "..");
-const stateDir = join(homedir(), ".local", "share", "fbterm");
-const chromeManifestDir = join(homedir(), ".config", "google-chrome", "NativeMessagingHosts");
-const configPath = join(stateDir, "config.json");
-const hostPath = join(stateDir, "native-host");
-const manifestPath = join(chromeManifestDir, `${HOST_NAME}.json`);
-
-await mkdir(stateDir, { recursive: true, mode: 0o700 });
-await chmod(stateDir, 0o700);
-await mkdir(chromeManifestDir, { recursive: true, mode: 0o700 });
-const oldConfig: unknown = await readFile(configPath, "utf8").then(text => JSON.parse(text)).catch(() => undefined);
-const oldExtensionId = oldConfig && typeof oldConfig === "object" && "extensionId" in oldConfig && typeof oldConfig.extensionId === "string" ? oldConfig.extensionId : undefined;
-if (oldExtensionId && oldExtensionId !== extensionId) throw new Error(`A different extension ID is already configured (${oldExtensionId}). Remove the old extension or rerun setup with its ID.`);
-await writeFile(configPath, `${JSON.stringify({ extensionId }, null, 2)}\n`, { mode: 0o600 });
-const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-const launcher = `#!/bin/sh\nexec ${shellQuote(bun)} ${shellQuote(join(root, "src", "native-host.ts"))} "$@"\n`;
-await writeFile(hostPath, launcher, { mode: 0o700 });
-await chmod(hostPath, 0o700);
-const manifest = {
-  name: HOST_NAME,
-  description: "Local Messenger terminal bridge",
-  path: hostPath,
-  type: "stdio",
-  allowed_origins: [`chrome-extension://${extensionId}/`],
-};
-await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
-await chmod(manifestPath, 0o600);
-console.log(`Installed native messaging host: ${manifestPath}`);
-console.log(`Extension origin allowlisted: chrome-extension://${extensionId}/`);
-console.log("Next: run `bun run start`, then reload the Messenger tab.");
+if (import.meta.main) await installHost(process.argv[2] || "");

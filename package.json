@@ -1,10 +1,39 @@
 {
   "name": "fbterm-bridge",
+  "version": "0.2.0",
+  "description": "A local Chrome Native Messaging bridge for reading and replying to rendered Messenger conversations.",
   "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cheaterdxd/messenger-terminal-bridge.git"
+  },
+  "homepage": "https://github.com/cheaterdxd/messenger-terminal-bridge#readme",
+  "bugs": {
+    "url": "https://github.com/cheaterdxd/messenger-terminal-bridge/issues"
+  },
   "type": "module",
   "scripts": {
-    "start": "bun src/terminal.ts",
+    "start": "bun src/cli.ts chat",
+    "daemon": "bun src/cli.ts daemon run",
+    "daemon:start": "bun src/cli.ts daemon start",
+    "daemon:stop": "bun src/cli.ts daemon stop",
+    "cli": "bun src/cli.ts",
+    "mcp": "bun src/cli.ts mcp",
     "install-host": "bun src/install.ts",
+    "example:events": "bun examples/read-events.ts",
+    "build": "bun scripts/build.ts",
+    "build:all": "bun scripts/build.ts --all",
+    "configure-github": "bun scripts/configure-github.ts",
     "test": "bun test"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "happy-dom": "^21.0.4",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
   }
 }

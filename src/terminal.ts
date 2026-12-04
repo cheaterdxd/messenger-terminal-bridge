@@ -1,71 +1,86 @@
-import { createServer, type Socket } from "node:net";
-import { chmod, mkdir, rm } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
-import { createInterface } from "node:readline";
-import { JsonLineDecoder, isBridgeEvent, isBrowserCommand, isRecord, type ChatMessage, type ThreadSummary } from "./shared.ts";
+import { TerminalUI, safeText } from "./terminal-ui.ts";
+import { BridgeClient } from "./client.ts";
+import type { DaemonState, SafeCommand, SendRecord } from "./api-types.ts";
+import { isBrowserCommand, type BridgeEvent, type ChatMessage, type ThreadSummary } from "./shared.ts";
 
-const stateDir = join(homedir(), ".local", "share", "fbterm");
-const socketPath = join(stateDir, "bridge.sock");
 const threads = new Map<string, ThreadSummary>();
 const messages = new Map<string, ChatMessage[]>();
-const clients = new Set<Socket>();
 let selectedThreadId: string | undefined;
-let nextRequest = 0;
-let ownsSocket = false;
+let lastPageSummary: string | undefined;
 let shuttingDown = false;
+let reviewReserved = false;
+const eventsAbort = new AbortController();
+let client: BridgeClient;
+try { client = await BridgeClient.localOwner(); await client.status(); }
+catch { throw new Error("Daemon unavailable. Start `bun run daemon` or `fbterm daemon start` before opening chat."); }
 const printedMessageIds = new Set<string>();
 
-await mkdir(stateDir, { recursive: true, mode: 0o700 });
-await chmod(stateDir, 0o700);
-const server = createServer(socket => {
-  clients.add(socket);
-  const decoder = new JsonLineDecoder();
-  socket.on("data", chunk => {
-    try {
-      for (const value of decoder.push(chunk)) {
-        if (isRecord(value) && value.type === "browser_event" && isBridgeEvent(value.event)) handleEvent(value.event);
-      }
-    } catch (error) {
-      console.error(`Invalid bridge event: ${error instanceof Error ? error.message : error}`);
-      socket.destroy();
-    }
-  });
-  socket.on("close", () => clients.delete(socket));
-  socket.on("error", () => clients.delete(socket));
-  writeSocket(socket, { type: "terminal_connected" });
-  console.log("Browser bridge connected.");
-});
-
-function writeSocket(socket: Socket, value: unknown) {
-  const body = JSON.stringify(value);
-  if (Buffer.byteLength(body) > 1024 * 1024) return;
-  socket.write(`${body}\n`);
-}
+const ui = new TerminalUI({ plain: process.argv.includes("--plain") });
+const rl = ui.readline;
 
 function sendCommand(command: unknown) {
-  if (!isBrowserCommand(command)) {
-    console.log("Invalid command.");
-    return;
-  }
-  if (!clients.size) {
-    console.log("Browser extension is not connected. Open the Messenger tab and reload it.");
-    return;
-  }
-  const frame = { type: "terminal_command", command };
-  for (const client of clients) writeSocket(client, frame);
+  if (!isBrowserCommand(command) || command.type === "send_message") { ui.error("Invalid command."); return; }
+  void client.command(command as SafeCommand).catch(error => ui.error(error.message));
 }
+function handleState(state: DaemonState) {
+  ui.setContext({ connected: state.connected });
+  handleEvent({ type: "page_snapshot", url: "daemon-cache", activeThreadId: state.activeThreadId, threads: state.threads, messages: state.messages });
+}
+function reviewValue(value: string) {
+  return JSON.stringify(value).replace(/[\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, character => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+function approveRequest(send: SendRecord) {
+  if (shuttingDown) { reviewReserved = false; return; }
+  if (send.status !== "pending") { reviewReserved = false; ui.log(`Request ${send.id} is ${send.status}; no action taken.`); rl.prompt(); return; }
+  ui.log(`Approval ${send.id}\nRequested by: ${send.requestedBy}\nRecipient: ${reviewValue(threads.get(send.threadId)?.title || send.threadId)}\nThread: ${reviewValue(send.threadId)}\nText (JSON escaped): ${reviewValue(send.text)}`);
+  rl.question("Approve this exact recipient and text? [y/N] ", answer => {
+    reviewReserved = false;
+    if (/^y(es)?$/i.test(answer.trim())) void client.approveSend(send.id).catch(error => ui.error(error.message));
+    else ui.log("Not approved; request will expire.");
+    rl.prompt();
+  });
+}
+void (async () => {
+  let reported = false;
+  while (!shuttingDown) {
+    let disconnectReason = "stream ended";
+    try {
+      for await (const event of client.events({ signal: eventsAbort.signal })) {
+        reported = false;
+        if (event.kind === "state") handleState(event.state);
+        else if (event.kind === "browser_event") handleEvent(event.event);
+        else if (event.kind === "approval" && event.send.requestedBy !== "owner") ui.log(`Send approval requested: ${event.send.id}. Run approvals, then approve <id> to review.`);
+      }
+    } catch (error: any) {
+      // Never log error.message: a decoder error can contain private payload.
+      disconnectReason = Number.isInteger(error?.status) ? `HTTP ${error.status}`
+        : typeof error?.code === "string" && /^[A-Z_0-9]{1,40}$/.test(error.code) ? error.code : "stream error";
+    }
+    if (!shuttingDown) {
+      ui.setContext({ connected: false });
+      if (!reported) { ui.error(`Daemon event stream disconnected (${disconnectReason}); reconnecting (no send will be retried).`); reported = true; }
+      await Bun.sleep(1000);
+    }
+  }
+})();
 
 function handleEvent(event: BridgeEvent) {
   if (!event || typeof event !== "object") return;
   if (event.type === "page_snapshot") {
     for (const thread of event.threads) threads.set(thread.id, thread);
     if (event.activeThreadId) selectedThreadId = event.activeThreadId;
+    ui.setContext({ title: selectedThreadId ? threads.get(selectedThreadId)?.title || selectedThreadId : "No conversation selected", threadCount: threads.size });
     for (const message of event.messages) addMessage(message);
     if (event.activeThreadId) {
       for (const message of messages.get(event.activeThreadId) ?? []) renderMessage(message);
     }
-    console.log(`\nMessenger page ready: ${event.activeThreadId ? `active conversation ${event.activeThreadId}` : "no conversation open"}. ${event.threads.length} loaded conversation(s).`);
+    // Sidebar virtualization changes the visible row count (e.g. 26/27)
+    // without changing the conversation. Update the header, not the transcript.
+    const summary = event.activeThreadId ?? "";
+    if (summary !== lastPageSummary) {
+      lastPageSummary = summary;
+      ui.log(`\nMessenger: ${event.activeThreadId ? threads.get(event.activeThreadId)?.title || event.activeThreadId : "no conversation open"}. ${event.threads.length} loaded conversation(s).`);
+    }
     return;
   }
   if (event.type === "new_message") {
@@ -74,18 +89,21 @@ function handleEvent(event: BridgeEvent) {
     return;
   }
   if (event.type === "send_result") {
-    if (event.status === "confirmed") console.log(`\nMessage appears in the conversation with ${threads.get(event.threadId)?.title || event.threadId}; delivery/read status is not verified.`);
-    else if (event.status === "unknown") console.log(`\nSend result is unknown: ${event.error || "check Messenger before retrying"}`);
-    else console.log(`\nSend failed: ${event.error || "unknown error"}`);
+    if (event.status === "confirmed") ui.log(`\nMessage appears in the conversation with ${threads.get(event.threadId)?.title || event.threadId}; delivery/read status is not verified.`);
+    else if (event.status === "observed") ui.log(`\nMatching new text appeared in ${threads.get(event.threadId)?.title || event.threadId}, and the composer cleared. The DOM did not identify the sender; delivery/read status is not verified. Check Messenger before retrying.`);
+    else if (event.status === "unknown") ui.log(`\nSend result is unknown: ${event.error || "check Messenger before retrying"}`);
+    else ui.error(`\nSend failed: ${event.error || "unknown error"}`);
     return;
   }
-  if (event.type === "notice") console.log(`\nBrowser: ${event.message}`);
+  if (event.type === "notice") ui.log(`\nBrowser: ${event.message}`);
 }
 
 function addMessage(message: ChatMessage) {
   if (!message || typeof message.id !== "string" || typeof message.threadId !== "string" || typeof message.text !== "string") return;
   const list = messages.get(message.threadId) ?? [];
-  if (!list.some(item => item.id === message.id)) list.push(message);
+  const existing = list.findIndex(item => item.id === message.id);
+  if (existing === -1) list.push(message);
+  else list[existing] = message;
   if (list.length > 300) list.splice(0, list.length - 300);
   messages.set(message.threadId, list);
 }
@@ -94,41 +112,44 @@ function renderMessage(message: ChatMessage, force = false) {
   printedMessageIds.add(message.id);
   if (printedMessageIds.size > 3_000) printedMessageIds.delete(printedMessageIds.values().next().value!);
   const thread = threads.get(message.threadId);
-  console.log(`\n[${thread?.title || message.threadId}] ${message.sender}: ${message.text}`);
+  ui.message(`[${thread?.title || message.threadId}] ${message.sender}: ${message.text}`, message.sender === "You");
 }
 
 function showThreads() {
   if (!threads.size) {
-    console.log("No conversations detected yet. Keep Messenger open on its Messages view, then run `refresh`.");
+    ui.log("No conversations detected yet. Keep Messenger open on its Messages view, then run `refresh`.");
     return;
   }
   for (const thread of threads.values()) {
     const marker = thread.id === selectedThreadId ? "*" : " ";
-    console.log(`${marker} ${thread.id}\t${thread.unread ? "[unread] " : ""}${thread.title}`);
+    ui.log(`${marker} ${thread.id}\t${thread.unread ? "[unread] " : ""}${thread.title}`);
   }
 }
 
 function showMessages(threadId: string) {
   const thread = threads.get(threadId);
   selectedThreadId = threadId;
-  console.log(`\n--- ${thread?.title || threadId} ---`);
+  ui.setContext({ title: thread?.title || threadId });
+  ui.log(`\n--- ${thread?.title || threadId} ---`);
   const list = messages.get(threadId) ?? [];
-  if (!list.length) console.log("No messages detected. The conversation may still be loading or Messenger's DOM changed.");
+  if (!list.length) ui.log("No messages detected. The conversation may still be loading or Messenger's DOM changed.");
   for (const message of list) renderMessage(message, true);
-  console.log("----------------------");
+  ui.log("----------------------");
 }
 
-const rl = createInterface({ input: process.stdin, output: process.stdout, prompt: "fbterm> " });
-console.log("Messenger Terminal Bridge — replies are sent only after confirmation.");
-console.log("Commands: list | open <id> | send <text> | refresh | help | quit");
+ui.log("Messenger Terminal Bridge — replies are sent only after confirmation.");
+ui.log("Commands: list | open <id> | send <text> | draft <text> | approvals | approve <id> | pick-send | trace on/off | refresh | help | quit");
 rl.prompt();
 rl.on("line", line => {
+  if (reviewReserved) { ui.log("Waiting for the current approval review; no additional command was executed."); rl.prompt(); return; }
+  ui.followLatest();
+  if (ui.interactive && line.trim()) ui.log(`> ${line}`);
   const [command, ...rest] = line.trim().split(/\s+/);
   const argument = rest.join(" ");
   switch (command?.toLowerCase()) {
     case "list": showThreads(); break;
     case "open": {
-      if (!argument) console.log("Usage: open <conversation-id>");
+      if (!argument) ui.log("Usage: open <conversation-id>");
       else {
         selectedThreadId = argument;
         sendCommand({ type: "open_thread", threadId: argument });
@@ -138,47 +159,60 @@ rl.on("line", line => {
     }
     case "send": {
       const text = line.trim().replace(/^send\s*/i, "");
-      if (!selectedThreadId) console.log("Open a conversation first with `open <id>`.");
-      else if (!text.trim()) console.log("Usage: send <message text>");
+      if (!selectedThreadId) ui.log("Open a conversation first with `open <id>`.");
+      else if (!text.trim()) ui.log("Usage: send <message text>");
       else {
         const threadId = selectedThreadId;
-        rl.question(`Send to ${threads.get(threadId)?.title || threadId}? [y/N] `, answer => {
+        const recipient = safeText(threads.get(threadId)?.title || threadId).replace(/\n/g, " ");
+        reviewReserved = true;
+        rl.question(`Send to ${recipient}? [y/N] `, answer => {
+          reviewReserved = false;
           if (/^y(es)?$/i.test(answer.trim())) {
-            sendCommand({ type: "send_message", threadId, text, requestId: `send-${Date.now()}-${++nextRequest}` });
-          } else console.log("Cancelled.");
+            void client.requestSend(threadId, text).then(send => client.approveSend(send.id)).catch(error => ui.error(error.message));
+          } else ui.log("Cancelled.");
           rl.prompt();
         });
         return;
       }
       break;
     }
+    case "draft": {
+      const text = line.trim().replace(/^draft\s*/i, "");
+      if (!selectedThreadId) ui.log("Open a conversation first with `open <id>`.");
+      else if (!text.trim()) ui.log("Usage: draft <message text>");
+      else sendCommand({ type: "draft_message", threadId: selectedThreadId, text });
+      break;
+    }
+    case "approvals":
+      void client.approvals().then(sends => { if (!sends.length) ui.log("No pending approvals."); for (const send of sends) ui.log(`${send.id}\nRequested by: ${send.requestedBy}\nTo: ${reviewValue(threads.get(send.threadId)?.title || send.threadId)}\nThread: ${reviewValue(send.threadId)}\nText (JSON escaped): ${reviewValue(send.text)}`); }).catch(error => ui.error(error.message));
+      break;
+    case "approve":
+      if (!argument) { ui.log("Usage: approve <request-id>"); break; }
+      reviewReserved = true;
+      void client.sendResult(argument).then(approveRequest).catch(error => { reviewReserved = false; ui.error(error.message); rl.prompt(); });
+      return;
+    case "pick-send":
+      if (!selectedThreadId) ui.log("Open a conversation first with `open <id>`.");
+      else sendCommand({ type: "pick_send_button", threadId: selectedThreadId });
+      break;
+    case "trace":
+      if (!/^(on|off)$/i.test(argument)) ui.log("Usage: trace on | trace off");
+      else if (!selectedThreadId) ui.log("Open a conversation first with `open <id>`.");
+      else sendCommand({ type: "set_trace", threadId: selectedThreadId, enabled: argument.toLowerCase() === "on" });
+      break;
     case "refresh": sendCommand({ type: "refresh" }); break;
-    case "help": console.log("list — show loaded conversations\nopen <id> — switch the background Messenger tab\nsend <text> — confirm, then send a message\nrefresh — rescan the current Messenger page\nquit — exit"); break;
+    case "help": ui.log("list — show loaded conversations\nopen <id> — switch the background Messenger tab\nsend <text> — confirm, then send a message\ndraft <text> — fill the composer only; click Send yourself in Messenger\npick-send — select the Send button in the Messenger tab (selection does not send)\ntrace on/off — trace editor state and message identity transitions (no message text)\napprovals — list external send requests awaiting owner approval\napprove <id> — review recipient/text and confirm one request\nrefresh — rescan the current Messenger page\nquit — close chat (daemon keeps running)"); break;
     case "quit": case "exit": rl.close(); return;
     case undefined: break;
-    default: console.log("Unknown command. Type `help`.");
+    default: ui.log("Unknown command. Type `help`.");
   }
   rl.prompt();
 });
 
+process.once("SIGTERM", () => rl.close());
+
 rl.on("close", () => {
   shuttingDown = true;
-  for (const client of clients) client.destroy();
-  if (server.listening) server.close(() => { if (ownsSocket) void rm(socketPath, { force: true }); });
-  console.log("Bye.");
-});
-
-server.on("error", error => {
-  console.error(`Could not start bridge socket at ${socketPath}: ${error.message}. If another client is running, keep it; otherwise remove a stale socket.`);
-  process.exitCode = 1;
-  rl.close();
-});
-server.listen(socketPath, () => {
-  ownsSocket = true;
-  if (shuttingDown) {
-    server.close(() => { void rm(socketPath, { force: true }); });
-    return;
-  }
-  void chmod(socketPath, 0o600).catch(error => console.error(`Could not restrict socket permissions: ${error.message}`));
-  console.log(`Waiting for the browser extension at ${socketPath}`);
+  eventsAbort.abort();
+  ui.log("Bye. Daemon is still running.");
 });

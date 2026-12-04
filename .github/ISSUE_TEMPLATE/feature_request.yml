@@ -1,0 +1,25 @@
+name: Feature request
+description: Suggest an improvement with its privacy and integration implications.
+title: "[Feature]: "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: Describe the user need, not just a proposed API. Use synthetic examples.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior and alternatives
+      description: Check docs/roadmap.md and docs/api.md first. Describe API compatibility, token capabilities and owner-consent implications.
+    validations:
+      required: true
+  - type: textarea
+    id: security
+    attributes:
+      label: Privacy, permissions and consent
+      description: Would this read/store/forward chat data, add permissions, expose a listener, or allow sending without human confirmation?
+    validations:
+      required: true

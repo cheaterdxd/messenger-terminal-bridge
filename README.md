@@ -1,63 +1,174 @@
 # Messenger Terminal Bridge
 
-A local Chrome extension plus a Bun terminal client. The extension reads the visible Messenger conversation DOM and forwards text to the terminal through Chrome Native Messaging. Replies are confirmed in the terminal before the extension fills and submits Messenger's composer.
+[![CI](https://github.com/cheaterdxd/messenger-terminal-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/cheaterdxd/messenger-terminal-bridge/actions/workflows/ci.yml)
 
-## Requirements
+[Tiếng Việt](README.vi.md) · [Integration](docs/integration.md) · [HTTP API](docs/api.md) · [MCP](docs/mcp.md) · [Contributing](CONTRIBUTING.md)
 
-- Linux, Google Chrome, Bun 1.4.4+
-- A Messenger tab open at `https://www.facebook.com/messages/...` or `https://www.messenger.com/...`
-- The terminal client running while the extension is connected
+Read rendered Messenger conversations and prepare/send replies through a local Chrome extension. An independent daemon owns observation and exposes a versioned, authenticated loopback API. The terminal, SDK and MCP adapter are clients of that API.
 
-The extension does not call Facebook's private network APIs or export cookies. It only observes DOM content on the Messenger routes declared in its manifest. This is a DOM adapter, not a supported Messenger API; Facebook can change markup at any time. Conversation history is limited to messages currently rendered in the page, and only conversations present in the loaded sidebar can be selected.
+Experimental and unofficial; not affiliated with Meta. No cookie export or private Facebook messaging API is used. Only conversations/history actually rendered in Messenger are available. DOM observations do not verify server delivery or read status.
+
+```mermaid
+flowchart LR
+  DOM[Messenger DOM] <--> Extension[Chrome extension]
+  Extension <-->|Native Messaging| Host[Native host]
+  Host <-->|OS-local JSONL| Daemon[Independent daemon + bounded cache]
+  Daemon <-->|Bearer HTTP + SSE on 127.0.0.1| Terminal[Terminal chat]
+  Daemon <--> SDK[Node/Bun SDK]
+  Daemon <--> MCP[MCP stdio adapter]
+```
+
+## Documentation
+
+| Goal | Guide |
+| --- | --- |
+| Install and chat | [Install](#install) / [Use](#use) |
+| Connect an application | [Integration](docs/integration.md) / [Tiếng Việt](docs/integration.vi.md) |
+| Implement an API client | [HTTP API v1](docs/api.md) / [SDK source](src/client.ts) |
+| Connect an AI tool | [MCP setup and safety](docs/mcp.md) |
+| Build/install standalone binaries | [Distribution](docs/distribution.md) |
+| Understand internals | [Architecture](docs/architecture.md) / [Native wire protocol](docs/protocol.md) |
+| Contribute or report vulnerabilities | [Contributing](CONTRIBUTING.md) / [Security](SECURITY.md) / [Community](CODE_OF_CONDUCT.md) |
+| Review remaining work | [Roadmap](docs/roadmap.md) / [Maintainer checklist](docs/maintainers.md) |
 
 ## Install
 
-1. In Chrome, open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select this repository's `extension/` directory.
-2. Copy the extension ID shown by Chrome.
-3. From this repository, register the native host for that exact extension:
+### From source (Windows or Linux)
 
+Requires Google Chrome and Bun; `.bun-version` pins the development/CI version.
+
+```sh
+git clone https://github.com/cheaterdxd/messenger-terminal-bridge.git
+cd messenger-terminal-bridge
+bun install --frozen-lockfile
+```
+
+1. Open `chrome://extensions`, enable Developer mode, Load unpacked → `extension/`.
+2. Copy its ID and register the native host:
    ```sh
    bun run install-host -- <chrome-extension-id>
    ```
-
-4. Start the terminal client:
-
+3. **Migration:** close any old terminal/read-only example that owned the socket before starting the daemon.
+4. Start the independent background process, then chat:
    ```sh
+   bun run daemon:start
    bun run start
    ```
+5. Open/reload `https://www.facebook.com/messages/` or `https://www.messenger.com/`. Keep the tab open. Browser throttling can delay background updates.
 
-5. Keep a Messenger tab open on the Messages view. Reload that tab after installing/reloading the extension. The page remains in the background; the terminal does not open the Facebook feed.
+`bun run daemon` runs in the foreground for diagnostics. `bun run daemon:stop` shuts it down. Quitting chat does **not** stop observation. The detached process is not an OS service and does not automatically restart at boot/crash.
 
-The installer writes the native host manifest under `~/.config/google-chrome/NativeMessagingHosts/` and private local config under `~/.local/share/fbterm/`. The native host launcher uses the current Bun executable and this checkout's absolute path, so keep the project in place after setup.
+The source host launcher uses this checkout and Bun's absolute path. Rerun installation if either moves. On Windows installation is HKCU (no admin) under `%LOCALAPPDATA%\fbterm`; Linux uses `~/.local/share/fbterm` and Chrome's native-host manifest directory.
+
+### Standalone binaries
+
+Build with `bun run build` (host OS) or `bun run build:all` (Windows/Linux x64). Outputs include the main binary, native-host binary, extension directory, MIT license, installation instructions, SDK and checksums under `dist/`.
+
+The compiled binaries do not require Bun. Load the included extension, then run:
+
+```text
+fbterm install <chrome-extension-id>
+fbterm daemon start
+fbterm chat
+```
+
+Use `./fbterm` on Linux or `.\fbterm.exe` in PowerShell. See [distribution](docs/distribution.md) for verification, upgrade/uninstall and platform limits. Build outputs are local/CI artifacts; this does not imply a published release, npm package, browser-store listing or signed installer.
 
 ## Use
 
-Terminal commands:
+Inside chat:
 
-- `list` — show conversations currently found in Messenger's loaded sidebar
-- `open <conversation-id>` — select a conversation in the background Messenger tab
-- `send <text>` — ask for confirmation, then fill and submit the composer
-- `refresh` — rescan the current page
-- `help`, `quit`
+| Command | Action |
+| --- | --- |
+| `list` | Show cached conversations from loaded sidebars. |
+| `open <id>` | Select a loaded conversation in Messenger. |
+| `send <text>` | Ask confirmation; create and approve one exact owner request. |
+| `draft <text>` | Fill only; click Send yourself in the browser. |
+| `approvals` | List external tool send requests awaiting owner review. |
+| `approve <id>` | Show exact recipient/text, ask confirmation, approve once. |
+| `pick-send` | Select the Send control manually; selection click is intercepted. |
+| `trace on` / `trace off` | Trace editor state/hashed IDs, not message contents. |
+| `refresh` | Request a DOM scan on an unambiguous browser route. |
+| `help` / `quit` | Help / close chat, leaving daemon running. |
 
-IDs are printed by `list`. New messages are printed as the DOM observer finds them. A successful send result means the matching outgoing text appeared in the conversation DOM; it does **not** confirm server delivery or read status. If the result is unknown, inspect the conversation before retrying to avoid sending duplicates.
+The composer stays fixed at the bottom. PgUp/PgDn scroll messages; ↑/↓ navigate command history; Ctrl+C exits. New messages/trace output preserve partially typed input and its cursor. Use `bun run start -- --plain` for plain text and terminal scrollback.
+
+The reader prioritizes semantic message envelopes (`aria-roledescription="tin nhắn"` / `"message"`) and parses sender/content from `aria-label`. Native/temporary IDs are reconciled with bounded, session-local logical IDs. Equal text alone never proves duplication.
+
+### Sending and approval
+
+External tools with `send` capability can only **request** a send. The daemon queues the immutable recipient/text for up to two minutes. Only the local owner credential can approve it. The terminal shows the exact request and asks `y`; MCP exposes no approval tool. Approval is single-use and commands are routed to one browser tab, never broadcast for sending. Ambiguous routes fail before dispatch.
+
+The owner token is powerful: a program intentionally given that token can approve requests without the terminal. Human confirmation is supplied by the trusted owner UI, not cryptographically proven by HTTP. Do not give agents/tools the owner discovery file; create scoped credentials instead.
+
+Results:
+
+- `confirmed`: a new matching outgoing DOM message appeared; not verified delivery/read status.
+- `observed`: matching new text appeared and the composer cleared, but sender direction was unknown.
+- `unknown`: dispatched/click result could not be verified. Sending may have succeeded.
+- `failed`: adapter reported an error; a draft may remain. Inspect before retrying.
+
+No automatic insertion/click/send retries. Requests and results are in memory; after daemon restart a missing request does not prove it was never sent.
+
+### Manual Send-button selection
+
+Automatic detection recognizes `Nhấn Enter để gửi` / `Press Enter to send`, standard Send labels and SVG titles. If needed, type a temporary draft so Send is visible, run `pick-send`, and click the actual button. That selection click does not send. Esc cancels; selection expires after 60 seconds. Clear the temporary draft before sending another text.
+
+The selection is page-local and rematches unique SVG geometry or labels after ordinary re-renders. Reloading the page or changing icon/structure may require selecting again. Existing different drafts are preserved; a matching draft is reused rather than inserted twice.
+
+## Integrating another tool
+
+Create a least-privilege token (the credential file is a secret):
+
+```sh
+bun run cli token create --name my-reader --scopes read --output my-reader.credentials.json
+```
+
+Import `BridgeClient` from this checkout in Bun, or build and import `dist/sdk/client.js` in Node. The SDK has typed requests, draft/send-request helpers and an async SSE iterator. No API method retries sends or approves external requests automatically. Multiple tools can subscribe while the terminal is open or closed.
+
+```ts
+import { BridgeClient } from "./src/client.ts";
+const bridge = await BridgeClient.fromCredentialsFile("my-reader.credentials.json");
+console.log(await bridge.threads());
+for await (const event of bridge.events()) {
+  // Private, untrusted data. Upsert messages by (threadId, id).
+}
+```
+
+For an AI client, see [MCP configuration](docs/mcp.md). MCP is stdio, read-only by default, and uses a scoped token rather than automatically loading the owner token.
 
 ## Troubleshooting
 
-- If the terminal reports no browser connection, start it first, then reload the Messenger tab. Native host failures appear in `chrome://extensions` → the extension's **service worker** / **Errors** view.
-- If `list` is empty, make sure the extension is enabled and the browser is on a Messages route. The reader only recognizes conversation links whose URLs contain `/messages/t/<id>`.
-- If messages are missing, Facebook may have changed its DOM or not rendered older messages. The current adapter uses message IDs/test IDs, rows, and a bounded `dir="auto"` fallback; it has not been verified against a live account.
-- If sending fails, do not retry until checking Messenger. Button labels, composer structure, and event behavior vary by Facebook rollout and locale.
-- If the socket path is reported as already in use, verify no other client is running. For a stale socket after a crash, remove `~/.local/share/fbterm/bridge.sock` and restart.
+- **Daemon unavailable:** run `bun run daemon` in the foreground; check socket ownership and port conflicts. Do not delete a live process's endpoint.
+- **No browser connection/data:** register the exact extension ID, start daemon, then reload Messenger. Check extension service-worker errors.
+- **Ambiguous route:** keep the desired conversation in one connected Messenger tab/profile. The daemon intentionally refuses ambiguous sends.
+- **No other conversations/history:** only rendered content is available. Open the conversation or load older messages in Messenger.
+- **Editor/send failure:** use `draft <text>` and review manually; do not retry an uncertain send blindly.
+- **After upgrading daemon code:** quit chat, run `bun run daemon:stop`, then `bun run daemon:start` and reopen chat. Reload the extension/Messenger for content-script changes. Reopening chat alone does not replace a running daemon.
+- **Trace:** `trace on`, reproduce once, `trace off`. Trace records editor state/lengths/hashed IDs; surrounding transcript and API events still contain private messages.
+- **Token revoked/stale daemon URL:** create/load the correct scoped credential. Tokens persist locally, but requests/cache/replay do not persist across daemon restarts.
 
 ## Uninstall
 
-1. Remove the extension from `chrome://extensions`.
-2. Remove `~/.config/google-chrome/NativeMessagingHosts/com.local.fbterm.json`.
-3. Remove `~/.local/share/fbterm/` if you no longer need its local config or launcher.
+1. Stop daemon and remove the extension from Chrome.
+2. Run `fbterm uninstall-host --yes` (source: `bun run cli uninstall-host --yes`). This removes the registration/config/launcher, not tokens or installed binaries.
+3. After all bridge processes exit, remove the fbterm state directory if you want to erase credentials/binaries. Windows uses `%LOCALAPPDATA%\fbterm`; Linux uses `~/.local/share/fbterm`.
+
+For manual Windows registration removal: `reg.exe delete "HKCU\Software\Google\Chrome\NativeMessagingHosts\com.local.fbterm" /f`. Linux manifest: `~/.config/google-chrome/NativeMessagingHosts/com.local.fbterm.json`.
 
 ## Development checks
 
 ```sh
+bun install --frozen-lockfile
 bun test
+bun run build
+bun scripts/smoke-build.ts
 ```
+
+Tests use isolated synthetic data, not account credentials or real messages. They cover DOM/editor behavior, native frames, daemon auth/scopes/routing/approvals, SDK subscribers, MCP stdio, terminal lifecycle and docs. CI builds/smokes the host platform on Windows/Linux; verify hosted results separately from local results.
+
+## License and repository settings
+
+[MIT License](LICENSE) — Copyright (c) 2026 cheaterdxd. Preserve required notices; third-party dependencies retain their own licenses. The project/SDK build remain private to prevent accidental npm publication.
+
+Private vulnerability reporting and main-branch protection have been configured via GitHub API. Main requires PRs, strict Windows/Linux CI and resolved discussions, blocks force-push/deletion and applies to admins. Peer approval count is zero for the solo maintainer. Workflow changes must be pushed on a feature branch/PR before the new checks can run. The admin-only `bun run configure-github` script can verify/apply initial settings without printing credentials; it preserves pre-existing protection rules rather than overwriting them.
