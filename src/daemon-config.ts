@@ -1,4 +1,4 @@
-import { mkdir, chmod, readFile, writeFile } from "node:fs/promises";
+import { mkdir, chmod, readFile, writeFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { randomBytes, createHash } from "node:crypto";
 import { getBridgePaths } from "./platform.ts";
@@ -13,8 +13,13 @@ export async function secureDirectory(path: string) {
   if (process.platform !== "win32") await chmod(path, 0o700);
 }
 export async function writePrivate(path: string, value: unknown) {
-  await writeFile(path, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
-  if (process.platform !== "win32") await chmod(path, 0o600);
+  // Same-directory rename prevents a crash/partial write from truncating the
+  // last valid credentials file. This is atomic replacement, not fsync durability.
+  const temporary = `${path}.${randomBytes(16).toString("hex")}.tmp`;
+  try {
+    await writeFile(temporary, JSON.stringify(value, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    await rename(temporary, path);
+  } finally { await rm(temporary, { force: true }); }
 }
 export async function loadOwner(stateDir = getBridgePaths().stateDir) {
   await secureDirectory(stateDir);

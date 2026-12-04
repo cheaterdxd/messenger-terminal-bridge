@@ -59,7 +59,10 @@ PowerShell dùng `.\fbterm.exe`, Linux dùng `./fbterm` và `chmod +x` nếu c�
 | `approve <id>` | Hiện người nhận + nội dung chính xác, hỏi `y` trước khi duyệt. |
 | `pick-send` | Chọn nút gửi; cú click chọn không gửi tin. |
 | `trace on` / `trace off` | Chẩn đoán editor/ID băm, không ghi nội dung trong dòng trace. |
+| `health` | Xem build từng lớp, độ mới quan sát trang/editor và gợi ý khôi phục thủ công. |
 | `refresh` / `help` / `quit` | Quét lại / trợ giúp / thoát chat, không dừng daemon. |
+
+Dải trạng thái cho biết kết nối/build và lần quan sát trang gần nhất, không khẳng định chắc chắn gửi được. `health` hoặc `bun run cli doctor` (`fbterm doctor`) chỉ chẩn đoán; không tự reload, restart hay gửi lại. Nếu worker cũ: reload extension rồi reload Messenger; nếu chỉ content script cũ: reload tab Messenger. Xem [hướng dẫn health và lifecycle](docs/runtime-health.md).
 
 Ô nhập ghim đáy, PgUp/PgDn cuộn chat, ↑/↓ lịch sử lệnh. `bun run start -- --plain` dùng text cũ.
 
@@ -82,12 +85,18 @@ Xem [tích hợp](docs/integration.vi.md), [API v1](docs/api.md), [MCP](docs/mcp
 Private vulnerability reporting và bảo vệ main đã bật/xác minh qua GitHub API. Main yêu cầu PR + hai CI check Windows/Linux, cấm force-push/xóa và áp dụng cả admin. Peer approval bằng 0 để phù hợp repo một maintainer. Workflow/code mới vẫn cần đưa lên nhánh/PR để hosted CI chạy.
 
 ```sh
-bun test
+bun run check  # strict typecheck + unit/integration/docs tests
+bun x playwright install --with-deps chromium
+bun run test:browser
 bun run build
 bun scripts/smoke-build.ts
 ```
 
+Browser gate chạy Chromium thật trên trang giả lập cục bộ, daemon/API/SSE thật, nhưng worker/native transport là giả lập; không đăng nhập hay gửi tới người thật. Có thể chạy `bun run test:soak -- --seconds 1800` để yêu cầu soak fixture 30 phút. Kết quả fixture không thay thế kiểm chứng Messenger thật hoặc Linux thật khi đang ở Windows.
+
 Không đưa tin nhắn thật, tên/ID người tham gia, cookie, token, HAR hay ảnh chat riêng lên issue/test. Đọc [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) và [roadmap](docs/roadmap.md). Chưa có npm/browser-store/GitHub release tự động.
+
+Tiêu chuẩn kỹ thuật và phần còn thiếu trước release: [review / quality gates](docs/reviews/engineering-review.md).
 
 ## Gỡ
 

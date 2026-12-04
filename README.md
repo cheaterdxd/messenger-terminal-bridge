@@ -29,6 +29,7 @@ flowchart LR
 | Build/install standalone binaries | [Distribution](docs/distribution.md) |
 | Understand internals | [Architecture](docs/architecture.md) / [Native wire protocol](docs/protocol.md) |
 | Contribute or report vulnerabilities | [Contributing](CONTRIBUTING.md) / [Security](SECURITY.md) / [Community](CODE_OF_CONDUCT.md) |
+| Diagnose loaded builds / run lifecycle checks | [Runtime health](docs/runtime-health.md) |
 | Review remaining work | [Roadmap](docs/roadmap.md) / [Maintainer checklist](docs/maintainers.md) |
 
 ## Install
@@ -88,6 +89,7 @@ Inside chat:
 | `approve <id>` | Show exact recipient/text, ask confirmation, approve once. |
 | `pick-send` | Select the Send control manually; selection click is intercepted. |
 | `trace on` / `trace off` | Trace editor state/hashed IDs, not message contents. |
+| `health` | Inspect loaded builds, page freshness and manual recovery advice. |
 | `refresh` | Request a DOM scan on an unambiguous browser route. |
 | `help` / `quit` | Help / close chat, leaving daemon running. |
 
@@ -139,6 +141,7 @@ For an AI client, see [MCP configuration](docs/mcp.md). MCP is stdio, read-only 
 
 ## Troubleshooting
 
+- **Which layer is stale?** Run `health` in chat or `bun run cli doctor` (`fbterm doctor`). Build identity, connection and page/editor observations are separate; warnings never retry sends or reload tabs. See [runtime health](docs/runtime-health.md).
 - **Daemon unavailable:** run `bun run daemon` in the foreground; check socket ownership and port conflicts. Do not delete a live process's endpoint.
 - **No browser connection/data:** register the exact extension ID, start daemon, then reload Messenger. Check extension service-worker errors.
 - **Ambiguous route:** keep the desired conversation in one connected Messenger tab/profile. The daemon intentionally refuses ambiguous sends.
@@ -160,12 +163,16 @@ For manual Windows registration removal: `reg.exe delete "HKCU\Software\Google\C
 
 ```sh
 bun install --frozen-lockfile
-bun test
+bun run check  # strict typecheck + unit/integration/docs tests
+bun x playwright install --with-deps chromium
+bun run test:browser
 bun run build
 bun scripts/smoke-build.ts
 ```
 
-Tests use isolated synthetic data, not account credentials or real messages. They cover DOM/editor behavior, native frames, daemon auth/scopes/routing/approvals, SDK subscribers, MCP stdio, terminal lifecycle and docs. CI builds/smokes the host platform on Windows/Linux; verify hosted results separately from local results.
+Tests use isolated synthetic data, not account credentials or real messages. They cover DOM/editor behavior, native frames, daemon auth/scopes/routing/approvals, SDK subscribers, MCP stdio, terminal lifecycle and docs. The Chromium gate runs a local synthetic page with simulated worker/native transport, not real Messenger; `bun run test:soak -- --seconds 1800` explicitly requests a longer fixture run. See [scope and report details](docs/runtime-health.md#browser-reliability-gate). CI builds/smokes the host platform on Windows/Linux; verify hosted results separately from local results.
+
+Engineering baseline and remaining release blockers: [review / quality gates](docs/reviews/engineering-review.md).
 
 ## License and repository settings
 

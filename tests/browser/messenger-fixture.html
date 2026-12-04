@@ -1,0 +1,35 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><title>Local synthetic Messenger fixture</title>
+<style>body{font:16px sans-serif;margin:24px}nav{width:220px}main{max-width:700px}#messages>div{padding:8px;margin:5px;border:1px solid #aaa}#editor{min-height:40px;padding:10px;border:1px solid #555}#send{display:inline-block;padding:12px;border:1px solid #555;cursor:pointer}</style>
+<nav role="navigation"><a href="/messages/t/t1"><span dir="auto">Synthetic peer</span></a></nav>
+<main role="main"><section><div id="messages"></div><div id="editor" contenteditable="true" role="textbox" data-lexical-editor="true"><p><br></p></div><div id="send" role="button" aria-label="Nhấn Enter để gửi" tabindex="0"><svg width="20" height="20" viewBox="0 0 24 24"><title>Nhấn Enter để gửi</title><path d="M0 0 L20 10 L0 20 Z"></path></svg></div></section></main>
+<script>
+// This is intentionally NOT React/Lexical or Facebook. It tests real Chromium
+// selection/input/click behavior and controlled lifecycle changes locally.
+const schedule = window.setTimeout.bind(window);
+const editor = document.querySelector('#editor');
+window.fixtureClicks = 0;
+window.fixtureInputs = 0;
+window.fixtureDelay = 0;
+window.setTimeout = (callback, ms, ...args) => schedule(callback, ms > 0 && ms <= 200 ? Math.max(ms, window.fixtureDelay) : ms, ...args);
+editor.addEventListener('focus', () => schedule(() => { editor.innerHTML = '<p><br></p>'; }, 20), {once:true});
+editor.addEventListener('input', () => window.fixtureInputs++);
+window.addFixtureMessage = (text, self, id) => {
+  const row = document.createElement('div');
+  row.setAttribute('aria-roledescription', 'tin nhắn');
+  row.setAttribute('aria-label', `Lúc 12:00, ${self ? 'Bạn' : 'Synthetic peer'}: ${text}`);
+  row.setAttribute('data-message-id', id);
+  const bubble = document.createElement('div'); bubble.dir = 'auto'; bubble.textContent = text; row.append(bubble);
+  const container = document.querySelector('#messages');
+  container.append(row);
+  if (container.children.length > 60) container.firstElementChild.remove();
+  return row;
+};
+document.querySelector('#send').addEventListener('click', () => {
+  const text = (editor.innerText || editor.textContent || '').trim();
+  if (!text) throw new Error('Fixture received an empty send click');
+  const id = ++window.fixtureClicks;
+  const row = window.addFixtureMessage(text, true, `fixture-temp-${id}`);
+  editor.innerHTML = '<p><br></p>'; editor.blur();
+  schedule(() => row.setAttribute('data-message-id', `fixture-server-${id}`), 25);
+});
+</script></html>

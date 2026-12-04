@@ -1,6 +1,7 @@
 (() => {
   if (globalThis.__fbtermBridgeInstalled) return;
   globalThis.__fbtermBridgeInstalled = true;
+  const CONTENT_BUILD = globalThis.__FBTERM_BUILD__;
 
   const seenMessages = new Set();
   let lastUrl = "";
@@ -259,7 +260,15 @@
   function emit(type, payload) {
     try {
       if (typeof chrome === "undefined" || !chrome.runtime?.id) return;
-      chrome.runtime.sendMessage({ type, ...payload }, () => {
+      const withHealth = type === "page_snapshot" || type === "bridge_heartbeat" || type === "send_result";
+      const composer = withHealth ? findComposer() : undefined;
+      const pageHealth = withHealth ? {
+        threadId: routeThreadId(), editorAvailable: Boolean(composer?.isConnected),
+        editorWritable: Boolean(composer?.isConnected && !composer.hasAttribute("disabled") && !composer.hasAttribute("readonly")
+          && composer.getAttribute("aria-disabled") !== "true" && composer.getAttribute("aria-readonly") !== "true"),
+        visibility: ["visible", "hidden"].includes(document.visibilityState) ? document.visibilityState : "unknown",
+      } : undefined;
+      chrome.runtime.sendMessage({ type, ...payload, ...(withHealth ? { bridgeBuild: CONTENT_BUILD, pageHealth } : {}) }, () => {
         const error = chrome.runtime.lastError;
         if (error) console.debug("Messenger Terminal Bridge message was not delivered:", error.message);
       });
@@ -551,7 +560,7 @@
     emit("notice", { message: "Switch to the Messenger tab and click its Send button. This selection click will NOT send a message. Press Esc to cancel." });
   }
 
-  async function clickSend(threadId, text) {
+  async function clickSend(threadId, text, onAttempt) {
     // Wait briefly for the composer to enable/render Send, but never retry a
     // click. A retry after clicking could submit the same message twice.
     const deadline = Date.now() + 1_000;
@@ -571,6 +580,9 @@
         }
       }
       if (send && !send.hasAttribute("disabled") && send.getAttribute("aria-disabled") !== "true") {
+        // Calling a DOM action can throw after its side effects. From this
+        // point on, an exception must remain uncertain rather than "failed".
+        onAttempt();
         send.click();
         return;
       }
@@ -663,8 +675,7 @@
           const previousIds = new Set(collectMessages(threadId).map(message => message.id));
           lastSendAttempt = { threadId, text: normalizeText(text), previousIds, expiresAt: Date.now() + 8_000 };
           trace("send.click-requested");
-          await clickSend(threadId, text);
-          clicked = true;
+          await clickSend(threadId, text, () => { clicked = true; });
           trace("send.clicked");
           const status = await waitForSentMessage(threadId, text, previousIds);
           trace("send.result", { status });

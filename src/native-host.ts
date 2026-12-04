@@ -1,6 +1,7 @@
 import { createConnection } from "node:net";
 import { readFile } from "node:fs/promises";
 import { getBridgePaths } from "./platform.ts";
+import { RUNTIME_BUILD } from "./runtime-build.ts";
 import { JsonLineDecoder, NativeFrameDecoder, encodeNativeFrame, isBridgeEvent, isBrowserCommand, isRecord } from "./shared.ts";
 
 const { configPath, socketPath } = getBridgePaths();
@@ -27,6 +28,8 @@ function sendNative(value: unknown) {
 
 const input = process.stdin;
 const socket = createConnection(socketPath);
+socket.on("connect", () => socket.write(JSON.stringify({ type: "native_hello", identity: RUNTIME_BUILD,
+  runtime: (globalThis as any).__FBTERM_COMPILED__ ? "binary" : "source" }) + "\n"));
 // A stopped/restarted daemon must release Chrome's native port, otherwise the
 // worker retains a live-looking host with a dead socket and cannot reconnect.
 socket.on("close", () => input.destroy());
@@ -43,7 +46,7 @@ socket.on("data", chunk => {
       if (isRecord(value) && value.type === "terminal_command" && isBrowserCommand(value.command)) sendNative({ type: "browser_command", command: value.command });
     }
   } catch (error) {
-    console.error(`Invalid daemon bridge frame: ${error instanceof Error ? error.message : error}`);
+    console.error("Invalid daemon bridge frame; payload omitted.");
     process.exitCode = 1;
     socket.destroy();
   }
@@ -56,8 +59,9 @@ input.on("data", chunk => {
       if (isBridgeEvent(value)) socket.write(`${JSON.stringify({ type: "browser_event", event: value })}\n`);
     }
   } catch (error) {
-    console.error(`Invalid Chrome message: ${error instanceof Error ? error.message : error}`);
+    console.error("Invalid Chrome message; payload omitted.");
     process.exitCode = 1;
+    socket.destroy();
     input.destroy();
   }
 });

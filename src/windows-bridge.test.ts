@@ -13,6 +13,33 @@ async function waitFor(predicate: () => boolean | Promise<boolean>) {
 }
 async function collect(stream: ReadableStream<Uint8Array>, onChunk: (chunk: Uint8Array) => void) { for await (const chunk of stream) onChunk(chunk); }
 
+test("malformed Chrome JSON closes the native connection without logging its private payload", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "fbterm-invalid-native-"));
+  const env = { ...process.env, LOCALAPPDATA: dir, HOME: dir };
+  const paths = getBridgePaths(process.platform, dir, dir);
+  await mkdir(paths.stateDir, { recursive: true });
+  const extensionId = "a".repeat(32);
+  await writeFile(paths.configPath, JSON.stringify({ extensionId }));
+  const daemon = await startDaemon({ stateDir: paths.stateDir, socketPath: paths.socketPath, port: 0 });
+  const client = new BridgeClient({ url: daemon.url, token: daemon.ownerToken });
+  const host = Bun.spawn([process.execPath, join(import.meta.dir, "native-host.ts"), `chrome-extension://${extensionId}/`], { env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  try {
+    await waitFor(async () => (await client.status()).connected);
+    const payload = Buffer.from('{"PRIVATE_SYNTHETIC_SENTINEL": invalid}');
+    const header = Buffer.alloc(4); header.writeUInt32LE(payload.length);
+    host.stdin.write(Buffer.concat([header, payload]));
+    await waitFor(() => host.exitCode !== null);
+    expect(await host.exited).toBe(1);
+    const diagnostic = await new Response(host.stderr).text();
+    expect(diagnostic).toContain("payload omitted");
+    expect(diagnostic).not.toContain("PRIVATE_SYNTHETIC_SENTINEL");
+    await waitFor(async () => !(await client.status()).connected);
+  } finally {
+    host.kill(); await host.exited; await daemon.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("native host, daemon API and terminal exchange data; closing the terminal leaves observation alive", async () => {
   const dir = await mkdtemp(join(tmpdir(), "fbterm bridge "));
   const env = { ...process.env, LOCALAPPDATA: dir, HOME: dir };

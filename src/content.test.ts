@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { Window } from "happy-dom";
+import { Window, type HTMLElement } from "happy-dom";
+import { RUNTIME_BUILD } from "./runtime-build.ts";
 
 const source = readFileSync(new URL("../extension/content.js", import.meta.url), "utf8");
 const cleanup: (() => void)[] = [];
@@ -22,7 +23,7 @@ function setup(messages = "", buttonLabel = "Send", timerDelay = (ms: number) =>
   let onCommand: (command: any) => void = () => {};
   const timers = new Set<ReturnType<typeof setTimeout>>();
   runInNewContext(source, {
-    window, document, URL, location: window.location, Element: window.Element,
+    window, document, URL, __FBTERM_BUILD__: RUNTIME_BUILD, location: window.location, Element: window.Element,
     HTMLTextAreaElement: window.HTMLTextAreaElement, InputEvent: window.InputEvent,
     getComputedStyle: window.getComputedStyle.bind(window),
     MutationObserver: class { observe() {} },
@@ -60,6 +61,21 @@ async function waitFor(predicate: () => boolean) {
     await Bun.sleep(20);
   }
 }
+
+test("content health reports the captured build and non-focusing editor observation, without payloads", () => {
+  const app = setup('<div data-message-id="m1" aria-roledescription="message" aria-label="At 2:00 PM, You: PRIVATE_SYNTHETIC_PAYLOAD"></div>');
+  const first = app.events.find(event => event.type === "page_snapshot");
+  expect(first.bridgeBuild).toEqual(RUNTIME_BUILD);
+  expect(first.pageHealth.editorAvailable).toBe(true);
+  expect(first.pageHealth.editorWritable).toBe(true);
+  expect(JSON.stringify(first.pageHealth)).not.toContain("PRIVATE_SYNTHETIC_PAYLOAD");
+  expect(JSON.stringify(first.pageHealth)).not.toContain("Alice");
+  const activeBefore = app.document.activeElement;
+  app.composer.setAttribute("aria-readonly", "true");
+  app.command({ type: "refresh" });
+  expect(app.events.filter(event => event.type === "page_snapshot").at(-1).pageHealth.editorWritable).toBe(false);
+  expect(app.document.activeElement).toBe(activeBefore);
+});
 
 test("sidebar title excludes draft and timestamp; bubbles exclude sender metadata", () => {
   const app = setup('<div role="row" data-message-id="m1" aria-label="Bạn đã gửi"><span>Bạn đã gửi</span><div dir="auto">hello</div></div>');
@@ -100,6 +116,21 @@ test("reads a semantic envelope inside an ID wrapper only once", () => {
   expect(messages).toHaveLength(1);
   expect(messages[0].sender).toBe("You");
   expect(messages[0].text).toBe("hello");
+});
+
+test("a click that has side effects then throws remains unknown and is never repeated", async () => {
+  const app = setup();
+  let clicks = 0;
+  app.button.click = () => {
+    clicks++;
+    app.composer.textContent = "";
+    throw new Error("Synthetic exception after a DOM action");
+  };
+  app.send();
+  await waitFor(() => Boolean(app.lastResult()));
+  expect(app.lastResult().status).toBe("unknown");
+  expect(clicks).toBe(1);
+  expect(app.composer.textContent).toBe("");
 });
 
 test("confirms a new outgoing message using the semantic Bạn label", async () => {

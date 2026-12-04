@@ -1,11 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createConnection } from "node:net";
+import { request as httpRequest } from "node:http";
 import { startDaemon } from "./daemon.ts";
 import { BridgeClient } from "./client.ts";
+import { RUNTIME_BUILD } from "./runtime-build.ts";
 import { JsonLineDecoder, type BridgeEvent } from "./shared.ts";
 
 const cleanup: (() => Promise<unknown>)[] = [];
@@ -55,12 +57,13 @@ test("an idle SSE subscription survives beyond Bun's default HTTP idle timeout",
     expect(result?.done).toBe(false);
     expect(result?.value.kind).toBe("approval");
     expect(result?.value.send.id).toBe(request.id);
-  } finally { await events.return().catch(() => {}); }
+  } finally { await events.return(undefined).catch(() => {}); }
 }, 25_000);
 
 test("API rejects missing credentials, browser origins, hostile Host and redirects", async () => {
   const { daemon } = await setup();
   expect((await fetch(daemon.url + "/v1/threads")).status).toBe(401);
+  expect((await fetch(daemon.url + "/v1/health")).status).toBe(401);
   expect((await fetch(daemon.url + "/v1/threads", { headers: { Authorization: `Bearer ${daemon.ownerToken}`, Origin: "https://evil.example" } })).status).toBe(403);
   expect((await fetch(daemon.url + "/v1/threads", { headers: { Authorization: `Bearer ${daemon.ownerToken}`, Host: "evil.example" } })).status).toBe(403);
   expect(() => new BridgeClient({ url: "http://evil.example", token: daemon.ownerToken })).toThrow();
@@ -71,12 +74,51 @@ test("scoped tokens enforce capabilities and revocation, and never serialize own
   const issued = await owner.createToken("Read tool", ["read"]);
   const reader = new BridgeClient({ url: daemon.url, token: issued.token });
   expect(await reader.threads()).toEqual([]);
+  expect((await reader.health()).schema).toBe(1);
   await expect(reader.draft("t1", "hello")).rejects.toMatchObject({ status: 403 });
   await expect(reader.requestSend("t1", "hello")).rejects.toMatchObject({ status: 403 });
   await expect(reader.createToken("escalation", ["send"])).rejects.toMatchObject({ status: 403 });
   expect(JSON.stringify(owner)).not.toContain(daemon.ownerToken);
   await owner.revokeToken(issued.id);
   await expect(reader.threads()).rejects.toMatchObject({ status: 401 });
+});
+
+test("revocation closes live readers even when persistence fails", async () => {
+  const { owner, daemon, stateDir } = await setup();
+  const token = await owner.createToken("reader", ["read"]);
+  const reader = new BridgeClient({ url: daemon.url, token: token.token });
+  const stop = new AbortController();
+  const events = reader.events({ signal: stop.signal });
+  try {
+    expect((await events.next()).value?.kind).toBe("state");
+    await rm(join(stateDir, "clients.json"));
+    await mkdir(join(stateDir, "clients.json")); // deterministic write failure
+    await expect(owner.revokeToken(token.id)).rejects.toMatchObject({ status: 500 });
+    await expect(reader.health()).rejects.toMatchObject({ status: 401 });
+    expect((await events.next()).done).toBe(true);
+  } finally { stop.abort(); await events.return(undefined); }
+});
+
+test("revocation during a partial request body prevents later draft dispatch", async () => {
+  const { owner, daemon, browser } = await setup();
+  const source = await browser();
+  const token = await owner.createToken("partial upload", ["draft"]);
+  const body = JSON.stringify({ type: "draft_message", threadId: "t1", text: "synthetic only" });
+  let finish!: (status: number) => void;
+  let fail!: (error: Error) => void;
+  const response = new Promise<number>((resolve, reject) => { finish = resolve; fail = reject; });
+  const request = httpRequest(daemon.url + "/v1/commands", { method: "POST", headers: {
+    Authorization: `Bearer ${token.token}`, "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body),
+  } }, result => { result.resume(); result.on("end", () => finish(result.statusCode!)); });
+  request.on("error", fail);
+  try {
+    request.write(body.slice(0, 12));
+    await Bun.sleep(100);
+    await owner.revokeToken(token.id);
+    request.end(body.slice(12));
+    expect(await response).toBe(401);
+    expect(source.frames.some(frame => frame.command?.type === "draft_message")).toBe(false);
+  } finally { request.destroy(); }
 });
 
 test("cache upserts identity updates and multiple SDK subscribers do not own the browser bridge", async () => {
@@ -90,10 +132,30 @@ test("cache upserts identity updates and multiple SDK subscribers do not own the
   source.emit({ type: "page_snapshot", url: "https://www.facebook.com/messages/t/t1", activeThreadId: "t1", threads: [], messages: [{ ...message, sender: "You" }] });
   await waitFor(async () => (await owner.messages("t1"))[0]?.sender === "You");
   expect(await owner.messages("t1")).toHaveLength(1);
-  await a.return(); await b.return();
+  await a.return(undefined); await b.return(undefined);
   expect((await owner.status()).connected).toBe(true);
   source.emit({ type: "new_message", message: { ...message, id: "m2" } });
   await waitFor(async () => (await owner.messages("t1")).length === 2);
+});
+
+test("health reports exact observed layers without leaking extra fields, and only protocol mismatch blocks writes", async () => {
+  const { owner, browser } = await setup();
+  const source = await browser("t1", 7);
+  expect((await owner.health()).native[0].identity).toBeUndefined();
+  source.socket.write(JSON.stringify({ type: "native_hello", identity: { ...RUNTIME_BUILD, privateExtra: "PRIVATE_SENTINEL" }, runtime: "source" }) + "\n");
+  source.emit({ type: "bridge_health", worker: RUNTIME_BUILD, content: { ...RUNTIME_BUILD, buildId: "ffffffffffffffff", privateExtra: "PRIVATE_SENTINEL" } as any,
+    page: { threadId: "t1", editorAvailable: true, editorWritable: true, visibility: "hidden", privateExtra: "PRIVATE_SENTINEL" } as any });
+  await waitFor(async () => (await owner.health()).pages.some(page => page.content?.buildId === "ffffffffffffffff"));
+  const health = await owner.health();
+  expect(health.native[0].identity).toEqual(RUNTIME_BUILD);
+  expect(JSON.stringify(health)).not.toContain("PRIVATE_SENTINEL");
+  expect(JSON.stringify(health)).not.toContain("Synthetic conversation");
+  // Different code builds can remain wire-compatible; do not add a new focus/readiness gate.
+  await owner.command({ type: "open_thread", threadId: "t1" });
+  source.emit({ type: "bridge_health", worker: { ...RUNTIME_BUILD, protocol: 2 }, content: RUNTIME_BUILD });
+  await waitFor(async () => (await owner.health()).pages[0]?.worker?.protocol === 2);
+  await expect(owner.command({ type: "draft_message", threadId: "t1", text: "hello" })).rejects.toMatchObject({ status: 409 });
+  expect(source.frames.filter(frame => frame.command?.type === "draft_message")).toHaveLength(0);
 });
 
 test("external sends require single-use owner approval and route to only one socket", async () => {
@@ -102,6 +164,7 @@ test("external sends require single-use owner approval and route to only one soc
   const unrelated = await browser("t2");
   const issued = await owner.createToken("Send requester", ["send"]);
   const requester = new BridgeClient({ url: daemon.url, token: issued.token });
+  await expect(requester.health()).rejects.toMatchObject({ status: 403 });
   const pending = await requester.requestSend("t1", "hello");
   expect(pending.status).toBe("pending");
   expect(source.frames.filter(frame => frame.command?.type === "send_message")).toHaveLength(0);

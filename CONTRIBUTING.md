@@ -14,7 +14,7 @@ Windows or Linux, Google Chrome for manual tests, and Bun. `.bun-version` record
 git clone https://github.com/cheaterdxd/messenger-terminal-bridge.git
 cd messenger-terminal-bridge
 bun install --frozen-lockfile
-bun test
+bun run check
 ```
 
 Automated tests do not require a Facebook login, Chrome account, real messages or host registration. Never introduce a requirement for those into CI.
@@ -30,17 +30,17 @@ To test the actual application, follow [installation](README.md#install): start 
 
 ## Coding and test expectations
 
-- The extension uses plain browser JavaScript; host/client code uses Bun TypeScript. There is no bundler step today.
+- The extension uses plain browser JavaScript without an extension bundler; host/client code uses Bun TypeScript. Distribution builds bundle/compile the binaries and Node SDK.
 - Prefer semantic attributes/accessibility envelopes over generated CSS classes.
 - Preserve distinct messages with identical text. DOM ID upgrades are not necessarily new messages.
 - Preserve drafts and the single-insertion/single-click policy. No automatic retries of uncertain sends.
 - Validate payloads at trust boundaries and preserve streaming UTF-8/framing limits.
 - Test API authentication, capabilities, token revocation, unique tab routing, single-use approvals and no send replay on reconnect. MCP must never expose approval or automatically load owner credentials.
-- Binaries must pass the isolated `bun scripts/smoke-build.ts` check after `bun run build`. The Node SDK must work outside Bun; declaration emission alone is not whole-project strict typechecking.
+- Binaries must pass the isolated `bun scripts/smoke-build.ts` check after `bun run build`. The Node SDK must work outside Bun. `bun run typecheck` strictly checks source, scripts, tests, fixtures and examples; binary builds run it before clearing old outputs. SDK declaration emission also uses strict checking, not `--noCheck`.
 - Keep native-host stdout reserved for Native Messaging; example stdout is JSONL and diagnostics belong on stderr.
 - Keep terminal output safe against control sequences and retain a non-TTY/plain path.
 - Make platform paths testable and avoid touching actual config/registry in automated tests.
-- Add/update tests for the change and run `bun test`. Do not add a passing mock that omits the behavior being fixed.
+- Add/update tests for the change and run `bun run check`. Do not add a passing mock that omits the behavior being fixed.
 - Commit `bun.lock` with dependency changes; use `bun install --frozen-lockfile` to verify reproducibility.
 
 ## Manual DOM testing
@@ -64,7 +64,7 @@ Use the bug-report template and include OS, Chrome/Bun versions, locale, minimal
 - Describe the actual reproduction and what was tested; don't claim a real-browser test when only fixtures were used.
 - Add regression tests and update affected integration/protocol docs.
 - Call out changes to permissions, network access, state storage, consent or transport compatibility.
-- Run `bun install --frozen-lockfile` and `bun test`.
+- Run `bun install --frozen-lockfile`, `bun run check`, the local Chromium gate and the compiled host smoke. See [engineering review and release gates](docs/reviews/engineering-review.md).
 - Ensure no private data or machine-specific paths are staged.
 
 See the [maintainer checklist](docs/maintainers.md) for release/repository settings. No release automation or publishing rights are implied by opening a PR.

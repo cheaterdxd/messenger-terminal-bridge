@@ -1,4 +1,26 @@
+import "./build-info.js";
+const WORKER_BUILD = globalThis.__FBTERM_BUILD__;
 const HOST_NAME = "com.local.fbterm";
+const healthReports = new Map();
+function validIdentity(value) {
+  return value && typeof value.version === "string" && /^[a-z0-9.+-]{1,40}$/i.test(value.version)
+    && typeof value.buildId === "string" && /^[a-f0-9]{16}$/.test(value.buildId)
+    && Number.isSafeInteger(value.protocol) && value.protocol > 0 && value.protocol <= 1000;
+}
+function reportPageHealth(message, tabId) {
+  if (!validIdentity(WORKER_BUILD) || !Number.isInteger(tabId)) return;
+  const page = message.pageHealth;
+  const validPage = page && typeof page.editorAvailable === "boolean" && typeof page.editorWritable === "boolean"
+    && ["visible", "hidden", "unknown"].includes(page.visibility)
+    && (page.threadId === undefined || typeof page.threadId === "string" && page.threadId.length > 0 && page.threadId.length <= 512);
+  const content = validIdentity(message.bridgeBuild) ? message.bridgeBuild : undefined;
+  const event = { type: "bridge_health", worker: WORKER_BUILD, ...(content ? { content } : {}), ...(validPage ? { page } : {}), tabId };
+  const signature = JSON.stringify(event);
+  const previous = healthReports.get(tabId);
+  if (previous?.signature === signature && Date.now() - previous.at < 10_000) return;
+  if (postToNative(event)) healthReports.set(tabId, { signature, at: Date.now() });
+  while (healthReports.size > 32) healthReports.delete(healthReports.keys().next().value);
+}
 const ALLOWED_HOSTS = new Set(["www.facebook.com", "www.messenger.com"]);
 let nativePort;
 let reconnectTimer;
@@ -33,9 +55,14 @@ function connectNative() {
   nativePort.onDisconnect.addListener(() => {
     const reason = chrome.runtime.lastError?.message;
     nativePort = undefined;
+    healthReports.clear();
     if (reason) console.warn("Messenger Terminal Bridge disconnected:", reason);
     scheduleReconnect();
   });
+  if (validIdentity(WORKER_BUILD)) {
+    try { nativePort.postMessage({ type: "bridge_health", worker: WORKER_BUILD }); }
+    catch { nativePort = undefined; scheduleReconnect(); return undefined; }
+  }
   return nativePort;
 }
 
@@ -75,6 +102,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   if (!validPageSender(sender) || !message || typeof message.type !== "string") return;
   if (message.type === "bridge_heartbeat") {
     connectNative();
+    reportPageHealth(message, sender.tab.id);
     // A newly awakened worker may have lost its tab map while the page's DOM
     // stayed unchanged. Ask that validated sender for one forced snapshot.
     if (!messengerTabs.size && Number.isInteger(sender.tab.id)) chrome.tabs.sendMessage(sender.tab.id, { type: "refresh" }).catch(() => {});
@@ -82,6 +110,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   }
   if (!["page_snapshot", "new_message", "send_result", "notice"].includes(message.type)) return;
   const tabId = sender.tab.id;
+  reportPageHealth(message, tabId);
   if (Number.isInteger(tabId)) {
     if (message.activeThreadId) messengerTabs.set(message.activeThreadId, tabId);
     if (message.threadId) messengerTabs.set(message.threadId, tabId);
@@ -96,6 +125,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
 });
 chrome.tabs.onRemoved.addListener(tabId => {
   const wasMessenger = [...messengerTabs.values()].includes(tabId);
+  healthReports.delete(tabId);
   for (const [threadId, mappedTabId] of messengerTabs) if (mappedTabId === tabId) messengerTabs.delete(threadId);
   if (wasMessenger && nativePort) postToNative({ type: "notice", message: "A Messenger tab closed.", closedTabId: tabId });
 });

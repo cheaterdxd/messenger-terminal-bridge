@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [Integration](integration.md) · [Architecture](architecture.md)
 
-Status: experimental, source-level protocol; no version negotiation or compatibility guarantee yet. The authoritative schemas and validators are in [`src/shared.ts`](../src/shared.ts). This document describes the internal extension/native-host transport. Normal integrations use the implemented [HTTP API v1](api.md) instead of this trusted-local bus.
+Status: experimental, source-level protocol. Components now advertise internal protocol version 1 for diagnostics; this is not version negotiation or a compatibility guarantee for future versions. The authoritative schemas and validators are in [`src/shared.ts`](../src/shared.ts). This document describes the internal extension/native-host transport. Normal integrations use the implemented [HTTP API v1](api.md) instead of this trusted-local bus.
 
 ## Two transports, two envelopes
 
@@ -35,8 +35,11 @@ Server to native host:
 Native host to server:
 
 ```json
+{"type":"native_hello","identity":{"version":"0.2.0","buildId":"0123456789abcdef","protocol":1},"runtime":"binary"}
 {"type":"browser_event","event":{"type":"notice","message":"Example notice"}}
 ```
+
+`native_hello` is optional for legacy peers and reports the loaded host build (`source`/`binary`). It is diagnostic, not authentication or an acknowledgement. The daemon does not infer an identity from an ordinary socket.
 
 This internal endpoint is not a subscriber API. The daemon validates `browser_event` frames from connected native hosts and selects one connection/tab for a command. External applications subscribe through authenticated HTTP/SSE. The native bus itself remains trusted-local, not multi-tenant.
 
@@ -71,6 +74,12 @@ Thread IDs must be nonempty and at most 512 JavaScript string code units. Text m
 **The raw native protocol itself does not provide human consent.** Normal integrations must use the daemon's scoped send-request/owner-approval API. A custom raw server bypasses that layer and must enforce its own consent and capabilities. Request IDs are correlation fields, not deduplication/idempotency tokens. No transport-level guarantee prevents a caller from submitting the same send twice.
 
 ## Events
+
+### `bridge_health`
+
+The worker sends `{type:"bridge_health", worker:{version,buildId,protocol}, content?, page?, tabId?}`. Content identity/page observation are optional. The page fields are `threadId?`, `editorAvailable`, `editorWritable`, `visibility` (`visible`/`hidden`/`unknown`). Normal snapshots, heartbeats and send results carry additive `bridgeBuild`/`pageHealth` metadata from the loaded content script; the worker reports it separately and bounds repeat reports. There is no text, participant name, token or URL in this diagnostic event.
+
+The daemon stamps observation receipt time, sanitizes metadata to known fields and publishes read-scoped HTTP `health` events rather than forwarding internal `bridge_health` as an ordinary browser event. Unknown legacy metadata does not become an assumed version. Explicit protocol mismatch blocks mutating dispatch on that route, while compatible differing build IDs only warn. See [runtime health](runtime-health.md).
 
 ### `page_snapshot`
 
