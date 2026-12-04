@@ -1,2 +1,11 @@
 node_modules/
 .DS_Store
+coverage/
+dist/
+.env
+.env.*
+!.env.example
+*.log
+*.har
+/events*.jsonl
+*.credentials.json

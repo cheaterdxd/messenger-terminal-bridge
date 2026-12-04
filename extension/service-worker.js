@@ -14,11 +14,13 @@ function connectNative() {
     scheduleReconnect();
     return undefined;
   }
-  retryDelay = 500;
   nativePort.onMessage.addListener(message => {
     if (!message || message.type !== "browser_command") return;
+    // Creating a port is not proof the native host reached the daemon. Reset
+    // backoff only after a real daemon command, not on every failed spawn.
+    retryDelay = 500;
     const command = message.command;
-    if (!command || !["open_thread", "send_message", "refresh"].includes(command.type)) return;
+    if (!command || !["open_thread", "send_message", "draft_message", "pick_send_button", "set_trace", "refresh"].includes(command.type)) return;
     const tabId = Number.isInteger(command.tabId) ? command.tabId : messengerTabs.get(command.threadId) ?? [...messengerTabs.values()].at(-1);
     if (!Number.isInteger(tabId)) {
       postToNative({ type: "notice", message: "Open Messenger in a tab to use the terminal bridge." });
@@ -73,6 +75,9 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   if (!validPageSender(sender) || !message || typeof message.type !== "string") return;
   if (message.type === "bridge_heartbeat") {
     connectNative();
+    // A newly awakened worker may have lost its tab map while the page's DOM
+    // stayed unchanged. Ask that validated sender for one forced snapshot.
+    if (!messengerTabs.size && Number.isInteger(sender.tab.id)) chrome.tabs.sendMessage(sender.tab.id, { type: "refresh" }).catch(() => {});
     return;
   }
   if (!["page_snapshot", "new_message", "send_result", "notice"].includes(message.type)) return;
@@ -90,7 +95,9 @@ chrome.runtime.onMessage.addListener((message, sender) => {
   while (messengerTabs.size > 1_000) messengerTabs.delete(messengerTabs.keys().next().value);
 });
 chrome.tabs.onRemoved.addListener(tabId => {
+  const wasMessenger = [...messengerTabs.values()].includes(tabId);
   for (const [threadId, mappedTabId] of messengerTabs) if (mappedTabId === tabId) messengerTabs.delete(threadId);
+  if (wasMessenger && nativePort) postToNative({ type: "notice", message: "A Messenger tab closed.", closedTabId: tabId });
 });
 
 chrome.runtime.onStartup.addListener(() => connectNative());

@@ -43,6 +43,15 @@ describe("terminal commands", () => {
   test("accepts only bounded browser commands", () => {
     expect(isBrowserCommand({ type: "refresh" })).toBe(true);
     expect(isBrowserCommand({ type: "open_thread", threadId: "t1" })).toBe(true);
+    expect(isBrowserCommand({ type: "pick_send_button", threadId: "t1" })).toBe(true);
+    expect(isBrowserCommand({ type: "pick_send_button", threadId: "" })).toBe(false);
+    expect(isBrowserCommand({ type: "pick_send_button" })).toBe(false);
+    expect(isBrowserCommand({ type: "set_trace", threadId: "t1", enabled: true })).toBe(true);
+    expect(isBrowserCommand({ type: "set_trace", threadId: "t1", enabled: "true" })).toBe(false);
+    expect(isBrowserCommand({ type: "set_trace", enabled: true })).toBe(false);
+    expect(isBrowserCommand({ type: "draft_message", threadId: "t1", text: "hello" })).toBe(true);
+    expect(isBrowserCommand({ type: "draft_message", threadId: "t1", text: "" })).toBe(false);
+    expect(isBrowserCommand({ type: "draft_message", threadId: "t1", text: "x".repeat(10_001) })).toBe(false);
     expect(isBrowserCommand({ type: "send_message", threadId: "t1", requestId: "r1", text: "hello" })).toBe(true);
     expect(isBrowserCommand({ type: "send_message", threadId: "t1", requestId: "r1", text: "" })).toBe(false);
     expect(isBrowserCommand({ type: "send_message", threadId: "t1", requestId: "r1", text: "x".repeat(10_001) })).toBe(false);
@@ -50,6 +59,8 @@ describe("terminal commands", () => {
   test("accepts valid events and rejects malformed payloads", () => {
     const event = { type: "new_message", message: { id: "m1", threadId: "t1", sender: "Alex", text: "Hi", observedAt: 1 } };
     expect(isBridgeEvent(event)).toBe(true);
+    expect(isBridgeEvent({ type: "send_result", requestId: "r1", threadId: "t1", status: "observed" })).toBe(true);
+    expect(isBridgeEvent({ type: "send_result", requestId: "r1", threadId: "t1", status: "delivered" })).toBe(false);
     expect(isBridgeEvent({ type: "page_snapshot", threads: "not an array", messages: [] })).toBe(false);
   });
 });

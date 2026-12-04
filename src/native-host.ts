@@ -1,12 +1,9 @@
 import { createConnection } from "node:net";
 import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { getBridgePaths } from "./platform.ts";
 import { JsonLineDecoder, NativeFrameDecoder, encodeNativeFrame, isBridgeEvent, isBrowserCommand, isRecord } from "./shared.ts";
 
-const stateDir = join(homedir(), ".local", "share", "fbterm");
-const configPath = join(stateDir, "config.json");
-const socketPath = join(stateDir, "bridge.sock");
+const { configPath, socketPath } = getBridgePaths();
 const parsedConfig: unknown = JSON.parse(await readFile(configPath, "utf8"));
 if (!parsedConfig || typeof parsedConfig !== "object" || !("extensionId" in parsedConfig) || typeof parsedConfig.extensionId !== "string") {
   throw new Error("Invalid fbterm configuration; rerun `bun run install-host -- <extension-id>`.");
@@ -30,8 +27,11 @@ function sendNative(value: unknown) {
 
 const input = process.stdin;
 const socket = createConnection(socketPath);
+// A stopped/restarted daemon must release Chrome's native port, otherwise the
+// worker retains a live-looking host with a dead socket and cannot reconnect.
+socket.on("close", () => input.destroy());
 socket.on("error", error => {
-  console.error(`Cannot connect to fbterm terminal app: ${error.message}`);
+  console.error(`Cannot connect to fbterm daemon: ${error.message}`);
   process.exitCode = 1;
   input.destroy();
 });
@@ -43,7 +43,8 @@ socket.on("data", chunk => {
       if (isRecord(value) && value.type === "terminal_command" && isBrowserCommand(value.command)) sendNative({ type: "browser_command", command: value.command });
     }
   } catch (error) {
-    console.error(`Invalid terminal bridge frame: ${error instanceof Error ? error.message : error}`);
+    console.error(`Invalid daemon bridge frame: ${error instanceof Error ? error.message : error}`);
+    process.exitCode = 1;
     socket.destroy();
   }
 });
@@ -64,6 +65,7 @@ input.on("end", () => socket.end());
 input.on("error", error => {
   console.error(`Native messaging stdin failed: ${error.message}`);
   process.exitCode = 1;
+  socket.destroy();
 });
-process.stdout.on("error", () => { stdoutBroken = true; process.exitCode = 1; });
+process.stdout.on("error", () => { stdoutBroken = true; process.exitCode = 1; socket.destroy(); input.destroy(); });
 process.on("SIGTERM", () => { socket.end(); input.destroy(); });

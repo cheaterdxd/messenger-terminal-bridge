@@ -30,12 +30,15 @@ export type PageSnapshot = {
 export type BridgeEvent =
   | PageSnapshot
   | { type: "new_message"; message: ChatMessage }
-  | { type: "send_result"; requestId: string; threadId: string; status: "confirmed" | "unknown" | "failed"; error?: string }
+  | { type: "send_result"; requestId: string; threadId: string; status: "confirmed" | "observed" | "unknown" | "failed"; error?: string }
   | { type: "notice"; message: string };
 
 export type BrowserCommand =
   | { type: "open_thread"; threadId: string }
+  | { type: "pick_send_button"; threadId: string }
+  | { type: "set_trace"; threadId: string; enabled: boolean }
   | { type: "send_message"; threadId: string; text: string; requestId: string }
+  | { type: "draft_message"; threadId: string; text: string }
   | { type: "refresh" };
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -45,14 +48,16 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 export function isBrowserCommand(value: unknown): value is BrowserCommand {
   if (!isRecord(value) || typeof value.type !== "string") return false;
   if (value.type === "refresh") return true;
-  if (value.type === "open_thread") return typeof value.threadId === "string" && value.threadId.length > 0 && value.threadId.length <= 512;
-  return value.type === "send_message"
+  if (value.type === "set_trace") return typeof value.enabled === "boolean"
+    && typeof value.threadId === "string" && value.threadId.length > 0 && value.threadId.length <= 512;
+  if (value.type === "open_thread" || value.type === "pick_send_button") return typeof value.threadId === "string" && value.threadId.length > 0 && value.threadId.length <= 512;
+  return (value.type === "send_message" || value.type === "draft_message")
     && typeof value.threadId === "string"
     && value.threadId.length > 0
     && value.threadId.length <= 512
-    && typeof value.requestId === "string"
-    && value.requestId.length > 0
-    && value.requestId.length <= 128
+    && (value.type === "draft_message" || (typeof value.requestId === "string"
+      && value.requestId.length > 0
+      && value.requestId.length <= 128))
     && typeof value.text === "string"
     && value.text.trim().length > 0
     && value.text.length <= MAX_TEXT_LENGTH;
@@ -83,7 +88,7 @@ export function isBridgeEvent(value: unknown): value is BridgeEvent {
   if (value.type === "send_result") {
     return typeof value.requestId === "string" && value.requestId.length > 0 && value.requestId.length <= 128
       && typeof value.threadId === "string" && value.threadId.length > 0 && value.threadId.length <= 512
-      && (value.status === "confirmed" || value.status === "unknown" || value.status === "failed")
+      && (value.status === "confirmed" || value.status === "observed" || value.status === "unknown" || value.status === "failed")
       && (value.error === undefined || (typeof value.error === "string" && value.error.length <= 2_000));
   }
   return value.type === "page_snapshot"
