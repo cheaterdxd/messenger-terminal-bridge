@@ -264,7 +264,7 @@ test("discovery changes during authentication prevent the shutdown request", asy
   });
 });
 
-test("stale discovery and unverified native endpoints are not deleted to force an install", async () => {
+test("unverified live discovery and non-socket native endpoints are preserved", async () => {
   await fixture(async (home) => {
     const paths = await oldRegistration(home);
     const token = "a".repeat(64);
@@ -279,7 +279,7 @@ test("stale discovery and unverified native endpoints are not deleted to force a
     expect(await Bun.file(paths.configPath).exists()).toBe(true);
     await rm(join(paths.stateDir, "daemon.json"));
     await writeFile(paths.socketPath, "synthetic unverified endpoint");
-    await expect(unregisterLinuxHost(home)).rejects.toThrow("native endpoint remains");
+    await expect(unregisterLinuxHost(home)).rejects.toThrow("expected a user-owned Unix socket");
     expect(await readFile(paths.socketPath, "utf8")).toBe("synthetic unverified endpoint");
     expect(await Bun.file(paths.configPath).exists()).toBe(true);
   });

@@ -2,10 +2,11 @@ import { createHash, createPublicKey, generateKeyPairSync, randomUUID } from "no
 import { access, cp, lstat, mkdir, mkdtemp, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { BridgeClient } from "../src/client.ts";
 import { getBridgePaths } from "../src/platform.ts";
 import { HOST_NAME } from "../src/shared.ts";
+import { linuxProcessGone, recoverLinuxEndpoint, type LinuxEndpointOptions } from "./linux-endpoint.ts";
 
 // Chrome hashes the DER public key, takes 128 bits, then maps hex digits to a-p.
 // https://chromium.googlesource.com/chromium/src/+/main/components/crx_file/id_util.cc
@@ -96,21 +97,24 @@ export async function inspectLinuxInstall(home: string) {
     registeredExtensionId = id;
   }
   const launcher = registrationFiles.find(file => file.path === paths.hostPath)?.text;
+  let source: LinuxEndpointOptions["source"];
   if (launcher !== undefined) {
     const match = /^#!\/bin\/sh\nexec ('(?:[^'\r\n]|'\\'')*') ('(?:[^'\r\n]|'\\'')*') "\$@"\n$/.exec(launcher);
     const unquote = (value: string) => value.slice(1, -1).replaceAll("'\\''", "'");
     if (!match || !unquote(match[1]).startsWith("/") || !unquote(match[2]).startsWith("/") || !unquote(match[2]).endsWith("/src/native-host.ts")) {
       throw new Error("Cannot verify the existing fbterm source launcher; nothing was removed (payload omitted).");
     }
+    source = { runtime: unquote(match[1]), directory: dirname(dirname(unquote(match[2]))) };
   }
   const daemonPresent = await optionalFile(join(paths.stateDir, "daemon.json")) !== undefined;
-  return { paths, extensionDirectory, key, extensionId, registrationFiles, registeredExtensionId, daemonPresent };
+  return { paths, extensionDirectory, key, extensionId, registrationFiles, registeredExtensionId, daemonPresent, source };
 }
 
-async function stopLinuxDaemon(home: string) {
+async function stopLinuxDaemon(home: string, source: LinuxEndpointOptions["source"]) {
   const paths = getBridgePaths("linux", home);
   const discoveryPath = join(paths.stateDir, "daemon.json");
   const original = await optionalFile(discoveryPath);
+  let expectedPid: number | undefined;
   if (original !== undefined) {
     const discovery = parseObject(original, discoveryPath);
     const owner = (await optionalFile(join(paths.stateDir, "owner-token")))?.trim();
@@ -119,35 +123,59 @@ async function stopLinuxDaemon(home: string) {
       || !owner || !/^[a-f0-9]{64}$/.test(owner) || discovery.token !== owner) {
       throw new Error("Cannot verify existing daemon discovery against the saved owner credential; nothing was removed (payload omitted).");
     }
-    try {
-      const client = new BridgeClient({ url: discovery.url, token: owner });
-      const status = await client.request("/v1/status", { signal: AbortSignal.timeout(3_000) });
-      if (status?.version !== 1 || status.principal?.id !== "owner" || status.principal?.admin !== true) throw new Error();
-      if (await optionalFile(discoveryPath) !== original || (await optionalFile(join(paths.stateDir, "owner-token")))?.trim() !== owner) throw new Error();
-      console.log("Verified the existing fbterm daemon with the saved owner credential; stopping it...");
-      await client.request("/v1/shutdown", { method: "POST", signal: AbortSignal.timeout(3_000) });
-    } catch {
-      throw new Error("Cannot verify/stop the existing fbterm daemon. Registration was not removed. Inspect it with doctor; stale/unknown discovery is not deleted automatically (payload omitted).");
+    expectedPid = Number(discovery.pid);
+    const cannotStop = "Cannot verify/stop the existing fbterm daemon. Registration was not removed (payload omitted).";
+    let client: BridgeClient;
+    try { client = new BridgeClient({ url: discovery.url, token: owner }); }
+    catch { throw new Error(cannotStop); }
+    const recheck = async () => {
+      const current = await optionalFile(discoveryPath);
+      if ((current !== undefined && current !== original) || (await optionalFile(join(paths.stateDir, "owner-token")))?.trim() !== owner) {
+        throw new Error("Daemon discovery/credential changed during shutdown; installation stopped before unregistering.");
+      }
+    };
+    const recover = async () => {
+      try {
+        await recheck();
+        await recoverLinuxEndpoint({ ...paths, source, expectedPid: Number(discovery.pid), beforeChange: recheck });
+        if (!await linuxProcessGone(Number(discovery.pid))) throw new Error("The discovered process is still alive and could not be stopped as a verified fbterm listener.");
+        await recheck();
+        if (await optionalFile(discoveryPath) === original) await unlink(discoveryPath);
+        console.log("Recovered stopped fbterm discovery. Owner/scoped credentials were retained.");
+      } catch (error: any) { throw new Error(`${cannotStop} ${error.message}`); }
+    };
+    let status: any;
+    try { status = await client.request("/v1/status", { signal: AbortSignal.timeout(3_000) }); }
+    catch (error: any) {
+      // Authentication failures, redirects and malformed replies are not proof
+      // of a dead daemon. Only transport failure permits verified OS recovery.
+      const transport = ["AbortError", "TimeoutError"].includes(error.name)
+        || ["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EPIPE", "ConnectionRefused", "ConnectionClosed"].includes(error.code || error.cause?.code);
+      if (!transport) throw new Error(cannotStop);
+      await recover();
+      return;
     }
+    if (status?.version !== 1 || status.principal?.id !== "owner" || status.principal?.admin !== true) throw new Error(cannotStop);
+    if (await optionalFile(discoveryPath) !== original || (await optionalFile(join(paths.stateDir, "owner-token")))?.trim() !== owner) throw new Error(cannotStop);
+    console.log("Verified the existing fbterm daemon with the saved owner credential; stopping it...");
+    try { await client.request("/v1/shutdown", { method: "POST", signal: AbortSignal.timeout(3_000) }); }
+    catch { await recover(); return; }
     for (let attempt = 0; attempt < 50; attempt++) {
       const current = await optionalFile(discoveryPath);
       if (current === undefined) break;
       if (current !== original) throw new Error("Daemon discovery changed during shutdown; installation stopped before unregistering.");
-      if (attempt === 49) throw new Error("Daemon shutdown has not completed; registration was not removed. Inspect it before retrying.");
+      if (attempt === 49) { await recover(); return; }
       await new Promise(resolve => setTimeout(resolve, 100));
     }
   }
-  // No unlink/kill fallback: a native endpoint without verified discovery might
-  // still belong to a live process. Chrome clients are released by normal stop.
-  try {
-    await lstat(paths.socketPath);
-    throw new Error("A native endpoint remains without a stopped, verified daemon; nothing was unregistered. Inspect it before retrying.");
-  } catch (error: any) { if (error.code !== "ENOENT") throw error; }
+  await recoverLinuxEndpoint({ ...paths, source, expectedPid, beforeChange: async () => {
+    if (await optionalFile(discoveryPath) !== undefined) throw new Error("Daemon discovery appeared during endpoint recovery; installation stopped.");
+  } });
 }
 
 export async function unregisterLinuxHost(home: string) {
   const existing = await inspectLinuxInstall(home);
-  await stopLinuxDaemon(home);
+  await stopLinuxDaemon(home, existing.source);
   const current = await inspectLinuxInstall(home);
   if (current.daemonPresent || JSON.stringify(current.registrationFiles) !== JSON.stringify(existing.registrationFiles)) {
     throw new Error("Existing registration changed during verification; nothing was unregistered.");

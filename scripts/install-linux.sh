@@ -15,6 +15,7 @@ for argument in "$@"; do
         'Linux x86_64 + glibc; Google Chrome must already be installed.' \
         'Downloads pinned Bun if necessary, builds, migrates verified old host registration, and starts the daemon.' \
         'A verified existing daemon is stopped before installation; credentials and installed extension identity are retained.' \
+        'Stale sockets are recovered; only verified fbterm listeners may receive TERM/KILL.' \
         'Missing curl/unzip can be installed with sudo apt-get on Debian/Ubuntu.'
       exit 0 ;;
     *) printf 'Unknown option: %s\n' "$argument" >&2; exit 1 ;;
