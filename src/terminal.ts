@@ -1,4 +1,5 @@
 import { TerminalUI, safeText } from "./terminal-ui.ts";
+import { TerminalNotifications } from "./terminal-notifications.ts";
 import { BridgeClient } from "./client.ts";
 import { RUNTIME_BUILD } from "./runtime-build.ts";
 import { summarizeHealth, type RuntimeHealth } from "./runtime-health.ts";
@@ -18,10 +19,16 @@ catch { throw new Error("Daemon unavailable. Start `bun run daemon` or `fbterm d
 const printedMessageIds = new Set<string>();
 
 const ui = new TerminalUI({ plain: process.argv.includes("--plain") });
+const notifications = new TerminalNotifications({ bellEnabled: process.argv.includes("--bell") });
 const rl = ui.readline;
 let runtimeHealth: RuntimeHealth | undefined;
 let streamConnected = false;
 let probingHealth = false;
+function displayNotifications(ring = false) {
+  ui.setNotifications(notifications.summary);
+  if (ring) ui.bell();
+}
+displayNotifications();
 function displayHealth() {
   const summary = summarizeHealth(runtimeHealth, RUNTIME_BUILD, { threadId: selectedThreadId });
   ui.setRuntimeHealth(streamConnected ? summary : { line: "API event stream reconnecting", action: "Waiting for current state; no send is replayed. Run health/doctor for details.", warning: true });
@@ -41,6 +48,8 @@ function sendCommand(command: unknown) {
   void client.command(command as SafeCommand).catch(error => ui.error(error.message));
 }
 function handleState(state: DaemonState) {
+  notifications.baseline(state);
+  displayNotifications();
   ui.setContext({ connected: state.connected });
   runtimeHealth = state.health;
   displayHealth();
@@ -91,6 +100,7 @@ void (async () => {
 function handleEvent(event: BridgeEvent) {
   if (!event || typeof event !== "object") return;
   if (event.type === "page_snapshot") {
+    displayNotifications(notifications.snapshot(event));
     for (const thread of event.threads) threads.set(thread.id, thread);
     if (event.activeThreadId) selectedThreadId = event.activeThreadId;
     displayHealth();
@@ -109,6 +119,7 @@ function handleEvent(event: BridgeEvent) {
     return;
   }
   if (event.type === "new_message") {
+    displayNotifications(notifications.message(event.message));
     addMessage(event.message);
     renderMessage(event.message);
     return;
@@ -163,7 +174,7 @@ function showMessages(threadId: string) {
 }
 
 ui.log("Messenger Terminal Bridge — replies are sent only after confirmation.");
-ui.log("Commands: list | open <id> | send <text> | draft <text> | approvals | approve <id> | pick-send | trace on/off | health | refresh | help | quit");
+ui.log("Commands: list | open <id> | send <text> | draft <text> | notifications [clear] | bell on/off | approvals | approve <id> | pick-send | trace on/off | health | refresh | help | quit");
 rl.prompt();
 rl.on("line", line => {
   if (reviewReserved) { ui.log("Waiting for the current approval review; no additional command was executed."); rl.prompt(); return; }
@@ -173,6 +184,29 @@ rl.on("line", line => {
   const argument = rest.join(" ");
   switch (command?.toLowerCase()) {
     case "list": showThreads(); break;
+    case "notifications": {
+      if (argument === "clear") {
+        notifications.clear();
+        displayNotifications();
+        ui.log("Local alerts cleared. Messenger read state is unchanged.");
+      } else if (argument) ui.log("Usage: notifications [clear]");
+      else {
+        const ids = notifications.threadIds;
+        ui.log(`Alerts: ${ids.length} conversation(s). Bell ${notifications.summary.bellEnabled ? "on" : "off"} (interactive terminal only).`);
+        for (const id of ids) ui.log(`[update] ${id}\t${threads.get(id)?.title || "Unknown conversation"}`);
+        ui.log("Counts are observed conversations, not message counts. Use notifications clear to acknowledge locally.");
+      }
+      break;
+    }
+    case "bell": {
+      if (!/^(on|off)$/i.test(argument)) ui.log("Usage: bell on | bell off");
+      else {
+        notifications.setBell(argument.toLowerCase() === "on");
+        displayNotifications();
+        ui.log(`Bell ${notifications.summary.bellEnabled ? "on" : "off"} for this chat session.${ui.interactive ? "" : " Sound is suppressed in plain/non-TTY output."}`);
+      }
+      break;
+    }
     case "open": {
       if (!argument) ui.log("Usage: open <conversation-id>");
       else {
@@ -229,7 +263,7 @@ rl.on("line", line => {
       else sendCommand({ type: "set_trace", threadId: selectedThreadId, enabled: argument.toLowerCase() === "on" });
       break;
     case "refresh": sendCommand({ type: "refresh" }); break;
-    case "help": ui.log("list — show loaded conversations\nopen <id> — switch the background Messenger tab\nsend <text> — confirm, then send a message\ndraft <text> — fill the composer only; click Send yourself in Messenger\npick-send — select the Send button in the Messenger tab (selection does not send)\ntrace on/off — trace editor state and message identity transitions (no message text)\napprovals — list external send requests awaiting owner approval\napprove <id> — review recipient/text and confirm one request\nhealth — show runtime identities and suggested reload/restart action\nrefresh — rescan the current Messenger page\nquit — close chat (daemon keeps running)"); break;
+    case "help": ui.log("list — show loaded conversations\nopen <id> — switch the background Messenger tab\nnotifications [clear] — list/acknowledge local conversation alerts; does not mark Messenger read\nbell on/off — toggle sound for this session (interactive terminal only; --bell enables at startup)\nsend <text> — confirm, then send a message\ndraft <text> — fill the composer only; click Send yourself in Messenger\npick-send — select the Send button in the Messenger tab (selection does not send)\ntrace on/off — trace editor state and message identity transitions (no message text)\napprovals — list external send requests awaiting owner approval\napprove <id> — review recipient/text and confirm one request\nhealth — show runtime identities and suggested reload/restart action\nrefresh — rescan the current Messenger page\nquit — close chat (daemon keeps running)"); break;
     case "quit": case "exit": rl.close(); return;
     case undefined: break;
     default: ui.log("Unknown command. Type `help`.");

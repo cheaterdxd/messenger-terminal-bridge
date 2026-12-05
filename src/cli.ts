@@ -13,7 +13,7 @@ const compiled = Boolean((globalThis as any).__FBTERM_COMPILED__);
 const args = process.argv.slice(2);
 const flag = (name: string) => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; };
 const owner = () => BridgeClient.localOwner();
-const help = `FBTerm 0.2.0\n\n  fbterm daemon start|run|status|stop [--port 8765]\n  fbterm chat [--plain]\n  fbterm doctor\n  fbterm install <chrome-extension-id>\n  fbterm uninstall-host --yes\n  fbterm token create --name TOOL --scopes read,open,draft,send [--output FILE]\n  fbterm token list|revoke <id>\n  fbterm mcp  (requires scoped FBTERM_TOKEN_FILE or FBTERM_TOKEN)\n\nStart daemon first; closing chat does not stop it. External sends require owner approval.\n`;
+const help = `FBTerm 0.2.0\n\n  fbterm daemon start|run|status|stop [--port 8765]\n  fbterm chat [--plain] [--bell]\n  fbterm doctor\n  fbterm install <chrome-extension-id>\n  fbterm uninstall-host --yes\n  fbterm token create --name TOOL --scopes read,open,draft,send [--output FILE]\n  fbterm token list|revoke <id>\n  fbterm mcp  (requires scoped FBTERM_TOKEN_FILE or FBTERM_TOKEN)\n\nStart daemon first; closing chat does not stop it. External sends require owner approval.\n`;
 
 export async function main() {
   const command = args[0] || "chat";

@@ -101,6 +101,8 @@ Inside chat:
 | `open <id>` | Select a loaded conversation in Messenger. |
 | `send <text>` | Ask confirmation; create and approve one exact owner request. |
 | `draft <text>` | Fill only; click Send yourself in the browser. |
+| `notifications` / `notifications clear` | List / acknowledge local conversation alerts; does not mark Messenger read. |
+| `bell on` / `bell off` | Enable / mute the terminal bell for this chat session. |
 | `approvals` | List external tool send requests awaiting owner review. |
 | `approve <id>` | Show exact recipient/text, ask confirmation, approve once. |
 | `pick-send` | Select the Send control manually; selection click is intercepted. |
@@ -110,6 +112,10 @@ Inside chat:
 | `help` / `quit` | Help / close chat, leaving daemon running. |
 
 The composer stays fixed at the bottom. PgUp/PgDn scroll messages; ↑/↓ navigate command history; Ctrl+C exits. New messages/trace output preserve partially typed input and its cursor. Use `bun run start -- --plain` for plain text and terminal scrollback.
+
+The footer shows an `Alerts` conversation count and bell setting. Alerts collect loaded unread conversations and newly observed incoming messages/read-to-unread changes until `notifications clear`; they are not exact message counts or read receipts. Initial history, newly loaded unread sidebar rows and reconnect caches stay silent. Messages identified as your own do not alert.
+
+Sound is off by default: run `bell on` or start with `fbterm chat --bell` (source: `bun run start -- --bell`). Bells are limited to one per three seconds, with no delayed backlog; plain/non-TTY output never emits a bell. Your terminal's bell configuration controls the actual sound/visual alert. Settings and acknowledgements last only for this chat session; no message data or notification settings are written to disk. Only loaded DOM observations are available, and the chat client must remain running.
 
 The reader prioritizes semantic message envelopes (`aria-roledescription="tin nhắn"` / `"message"`) and parses sender/content from `aria-label`. Native/temporary IDs are reconciled with bounded, session-local logical IDs. Equal text alone never proves duplication.
 
