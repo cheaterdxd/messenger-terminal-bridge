@@ -34,6 +34,20 @@ flowchart LR
 
 ## Install
 
+### Linux quick setup
+
+After cloning or extracting this repository, run one command from its directory:
+
+```sh
+bash scripts/install-linux.sh
+```
+
+Requires **Linux x86_64 with glibc** and an existing native Google Chrome installation (not Flatpak/Snap). The script fetches the pinned Bun version if needed, checks its repository-pinned SHA-256, installs locked project dependencies, builds, installs per user, and starts the daemon. On Debian/Ubuntu, missing download tools can prompt for `sudo apt-get`; run the script itself as your desktop user, **without sudo**.
+
+Then load the extension directory printed by the installer (normally `~/.local/share/fbterm/extension`) through Chrome Developer mode, open/reload Messenger, and run `~/.local/share/fbterm/bin/fbterm chat`. No extension ID needs to be copied: the installed extension receives a public key whose ID is registered in advance and retained on reinstall. Load the installed copy, not the repository's `extension/` directory. The runtime no longer needs the checkout or Bun after successful installation.
+
+No PATH/profile changes or boot service are added; Chrome is not installed and no messages are sent. See [quick setup, upgrades and limits](docs/distribution.md#linux-one-command-setup).
+
 ### From source (Windows or Linux)
 
 Requires Google Chrome and Bun; `.bun-version` pins the development/CI version.
