@@ -2,6 +2,50 @@
 
 [Home](../README.md) · [Integration](integration.md) · [Maintainers](maintainers.md)
 
+## Linux one-command setup
+
+From a cloned or extracted checkout:
+
+```sh
+bash scripts/install-linux.sh
+```
+
+Run as your desktop user, not root. Supported scope: Linux x86_64/glibc and native Google Chrome, already installed at its standard native-messaging configuration location. Chromium, Chrome Flatpak/Snap, ARM, musl/Alpine and other browser packages are not covered by this setup path. A network connection is required for the toolchain, locked packages and build dependencies; no Facebook login is needed during installation.
+
+The script:
+
+1. Checks platform and prerequisites. If `curl`, `unzip` or `sha256sum` is missing, Debian/Ubuntu can install `curl unzip ca-certificates coreutils` through `sudo apt-get`. Other distributions need those tools installed with their own package manager. `--no-system-deps` disables automatic apt installation.
+2. Uses an existing matching Bun or downloads the exact `.bun-version` Linux x64 baseline archive from the official Bun release. The download must match `scripts/toolchains/bun-linux-x64-baseline-VERSION.sha256`, reviewed against that release's `SHASUMS256.txt`. Cached tooling is kept under `${XDG_CACHE_HOME:-$HOME/.cache}/fbterm/toolchains/`. The pinned hash detects download substitution relative to this checkout; it is not release signing.
+3. Rejects a different existing native-host registration or any existing daemon discovery file before rebuilding. It never deletes discovery to force startup. A stale record requires manual diagnosis.
+4. Runs locked dependency installation and the normal host build, including strict typechecking. It does not install test Chromium or run the browser test suite on an end user's machine. As with a manual build, generated `dist/` is replaced.
+5. Stages a permanent extension copy under `~/.local/share/fbterm/extension`. A generated RSA public key is added only to this copy's manifest; the private key is discarded. Chrome derives the ID from this public key, so the script can register the exact origin before the extension is loaded. The public key is retained on reinstall; no signing or browser-store publication is implied. The source extension is unchanged.
+6. Invokes the compiled install command to copy both executables into `~/.local/share/fbterm/bin/` and register Chrome's per-user native host, then starts the independent daemon. `--no-start` skips startup. No shell profile/PATH changes, browser automation, login, messages, boot service or crash recovery are added.
+
+After success, load **the printed installed extension path**, not the checkout's `extension/`, through `chrome://extensions` → Developer mode → Load unpacked. The directory is hidden; paste its absolute printed path into the file chooser if needed. Open/reload Messenger, then run:
+
+```sh
+~/.local/share/fbterm/bin/fbterm chat
+```
+
+For later sessions, if the daemon has stopped:
+
+```sh
+~/.local/share/fbterm/bin/fbterm daemon start
+~/.local/share/fbterm/bin/fbterm chat
+```
+
+No extension-ID prompt is required, and the installed runtime does not depend on the checkout or Bun. The daemon is intentionally not started on boot. Diagnostics: `~/.local/share/fbterm/bin/fbterm doctor`.
+
+### Reinstall or migrate
+
+For an existing quick installation: disable the extension, stop the daemon, close chat/MCP/native clients, and rerun the script. It preserves the installed extension key/ID and credentials. Reload the extension and Messenger afterwards. A per-user lock blocks overlapping final installation; after an interrupted install, inspect a remaining `~/.local/share/fbterm/.install-lock` before removing it. An installation failure can leave partial changes; errors are reported, the daemon is not deliberately started after a failed host-install command, and previous extension files are retained under `.extension-previous-*` when present. This is not a transactional upgrade or automatic rollback system.
+
+For an older manual/source registration, the quick installer refuses to replace another extension ID. Disable/remove the old extension, stop the daemon and clients, then use your existing CLI's `uninstall-host --yes` (source: `bun run cli uninstall-host --yes`) before quick setup. Unregistering retains credentials. Load the new installed extension afterwards. This migration deliberately does not change the source extension's ID for other users.
+
+Local validation exercised fresh bootstrap, checksum verification, Linux compilation, per-user host registration, installed daemon startup, compiled native-host identity handshake, shutdown, running-daemon rejection and reinstall with key/credential retention on Ubuntu 24.04 under WSL, using an isolated temporary HOME (also containing spaces, an apostrophe and a literal dollar sign). The generated ID was separately verified by loading a synthetic public-key extension in headless Chromium. Native Google Chrome with a real Messenger account and the missing-package/sudo apt path were not exercised by these checks.
+
+The manifest `key` mechanism is documented in [Chrome's manifest reference](https://developer.chrome.com/docs/extensions/reference/manifest/key); ID derivation follows [Chromium's implementation](https://chromium.googlesource.com/chromium/src/+/main/components/crx_file/id_util.cc). Download checksums are recorded from the [pinned Bun release](https://github.com/oven-sh/bun/releases/tag/bun-v1.4.5).
+
 ## Build
 
 Development/builds require the exact Bun version in `.bun-version` and locked dependencies (the build verifies the runtime version so license provenance stays in sync):

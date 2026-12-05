@@ -14,6 +14,24 @@ Messenger DOM ⇄ Extension ⇄ Native host ⇄ Daemon độc lập
 
 Daemon giữ kết nối/cache. Thoát terminal không dừng quan sát; nhiều tool có thể đọc đồng thời. Giấy phép [MIT](LICENSE), bản quyền © 2026 cheaterdxd; dependency giữ giấy phép riêng.
 
+## Cài nhanh trên Linux
+
+Sau khi clone hoặc giải nén repo, chạy **một lệnh trong thư mục repo**:
+
+```sh
+bash scripts/install-linux.sh
+```
+
+Hỗ trợ Linux **x86_64 dùng glibc** và Google Chrome bản native (không phải Flatpak/Snap). Chrome cần có sẵn. Script tự lấy Bun đúng phiên bản nếu thiếu, kiểm SHA-256 đã pin trong repo, cài dependency của dự án, build binary, cài theo user và khởi động daemon. Trên Debian/Ubuntu, nếu thiếu công cụ tải/giải nén, script có thể hỏi mật khẩu `sudo` để cài bằng `apt-get`; **không chạy cả script bằng sudo**.
+
+Sau khi xong:
+
+1. Vào `chrome://extensions` → bật Developer mode → Load unpacked → chọn **đường dẫn extension mà script in ra**, mặc định `~/.local/share/fbterm/extension`. Đây là thư mục ẩn; có thể dán đường dẫn tuyệt đối vào hộp chọn thư mục. Không load `extension/` trong repo cho cách cài này.
+2. Mở/reload Messenger.
+3. Mở chat bằng `~/.local/share/fbterm/bin/fbterm chat`.
+
+**Không cần copy/nhập Extension ID.** Script gắn public key vào bản extension đã cài và đăng ký đúng ID trước khi bạn load; key được giữ khi cài lại, còn extension trong repo không đổi. Sau khi cài thành công, runtime không phụ thuộc checkout hay Bun. Script không sửa PATH/profile, không cài Chrome, không tạo service tự chạy khi boot và không gửi tin nhắn. Xem [cài nhanh, nâng cấp và giới hạn](docs/distribution.md#linux-one-command-setup).
+
 ## Cài từ source
 
 Yêu cầu Windows/Linux, Google Chrome và Bun (phiên bản phát triển trong `.bun-version`).
