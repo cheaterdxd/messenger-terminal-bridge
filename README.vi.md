@@ -77,6 +77,8 @@ PowerShell dùng `.\fbterm.exe`, Linux dùng `./fbterm` và `chmod +x` nếu c�
 | `list` / `open <id>` | Danh sách cache / mở hội thoại đã tải. |
 | `send <text>` | Hỏi `y`, tạo và duyệt một yêu cầu của chủ máy. |
 | `draft <text>` | Chỉ điền nháp, bạn bấm gửi thật. |
+| `notifications` / `notifications clear` | Xem / xóa nhắc nhở cục bộ; không đánh dấu đã đọc trên Messenger. |
+| `bell on` / `bell off` | Bật / tắt chuông terminal cho phiên chat hiện tại. |
 | `approvals` | Xem yêu cầu gửi từ tool ngoài. |
 | `approve <id>` | Hiện người nhận + nội dung chính xác, hỏi `y` trước khi duyệt. |
 | `pick-send` | Chọn nút gửi; cú click chọn không gửi tin. |
@@ -87,6 +89,10 @@ PowerShell dùng `.\fbterm.exe`, Linux dùng `./fbterm` và `chmod +x` nếu c�
 Dải trạng thái cho biết kết nối/build và lần quan sát trang gần nhất, không khẳng định chắc chắn gửi được. `health` hoặc `bun run cli doctor` (`fbterm doctor`) chỉ chẩn đoán; không tự reload, restart hay gửi lại. Nếu worker cũ: reload extension rồi reload Messenger; nếu chỉ content script cũ: reload tab Messenger. Xem [hướng dẫn health và lifecycle](docs/runtime-health.md).
 
 Ô nhập ghim đáy, PgUp/PgDn cuộn chat, ↑/↓ lịch sử lệnh. `bun run start -- --plain` dùng text cũ.
+
+Dòng cuối luôn hiện `Alerts` và trạng thái chuông. Bộ đếm gom hội thoại có dấu chưa đọc đã tải cùng tin đến/chuyển sang chưa đọc mới quan sát, giữ đến khi chạy `notifications clear`; không phải số tin chính xác hay xác nhận đã đọc. Lịch sử ban đầu, dòng sidebar chưa đọc mới tải và cache khi reconnect không phát chuông; tin nhận diện là của bạn không tạo nhắc nhở.
+
+Chuông mặc định tắt: dùng `bell on` hoặc mở bằng `fbterm chat --bell` (source: `bun run start -- --bell`). Tối đa một tiếng mỗi ba giây, không xếp hàng phát lại; `--plain`/output không phải TTY không phát chuông. Âm thanh/hiệu ứng thực tế phụ thuộc cấu hình terminal. Cài đặt và việc xóa nhắc chỉ áp dụng cho phiên chat, không ghi nội dung tin hay cấu hình thông báo xuống đĩa. Chỉ báo những gì DOM đã tải quan sát được, và cần giữ chat client đang chạy.
 
 `confirmed` chỉ là bằng chứng DOM của tin đi, không phải xác nhận server giao/đọc. `observed`/`unknown` cần kiểm tra Messenger trước khi thử lại. Không tự retry lệnh gửi. Request/cache ở RAM; sau restart không thấy request cũng không chứng minh chưa gửi.
 

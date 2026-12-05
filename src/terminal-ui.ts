@@ -1,6 +1,7 @@
 import { createInterface, type Interface } from "node:readline";
 import { Readable, Writable } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
+import type { NotificationSummary } from "./terminal-notifications.ts";
 
 const ESC = "\x1b[";
 const segments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -89,6 +90,7 @@ export class TerminalUI {
   private healthLine = "";
   private healthAction = "";
   private healthWarning = false;
+  private notifications: NotificationSummary = { conversations: 0, bellEnabled: false };
 
   constructor(options: { input?: Input; output?: Output; error?: Writable; plain?: boolean } = {}) {
     this.input = options.input || process.stdin;
@@ -130,6 +132,17 @@ export class TerminalUI {
   setRuntimeHealth(summary: { line: string; action: string; warning: boolean }) {
     this.healthLine = summary.line; this.healthAction = summary.action; this.healthWarning = summary.warning;
     this.schedule();
+  }
+
+  setNotifications(summary: NotificationSummary) {
+    this.notifications = { ...summary };
+    this.schedule();
+  }
+
+  bell() {
+    // BEL is generated here, never accepted from message text or emitted into
+    // redirected/plain output. It must not alter readline or cursor state.
+    if (this.interactive && !this.disposed && this.notifications.bellEnabled) this.output.write("\x07");
   }
 
   followLatest() {
@@ -210,13 +223,14 @@ export class TerminalUI {
     const status = confirming ? `Confirm: ${prompt}` : this.scrollOffset
       ? `History · ${this.unread} new update(s) · PgDn to return to latest`
       : this.healthAction || `Live · ${this.threadCount} conversations · messages shown here are DOM observations`;
+    const alerts = `Alerts: ${this.notifications.conversations} chat${this.notifications.conversations === 1 ? "" : "s"} · bell ${this.notifications.bellEnabled ? "on" : "off"}`;
     const frame = [
       `${ESC}1;34m${fit(`Messenger  ${this.connected ? "connected" : "waiting for browser"}  |  ${this.title}`, width)}${ESC}0m`,
       `${ESC}${this.healthWarning ? "33" : "90"}m${this.healthLine ? fit(this.healthLine, width) : "─".repeat(width)}${ESC}0m`,
       ...visible,
       `${ESC}${confirming ? "33" : "90"}m${fit(status, width)}${ESC}0m`,
       input.text,
-      `${ESC}90m${fit("Enter run   ↑/↓ history   PgUp/PgDn scroll   Ctrl+C quit", width)}${ESC}0m`,
+      `${ESC}${this.notifications.conversations ? "33" : "90"}m${fit(`${alerts} | Enter run   ↑/↓ history   PgUp/PgDn scroll   Ctrl+C quit`, width)}${ESC}0m`,
     ];
     // On a very short terminal, prioritize status, input and keyboard hints.
     const screen = rows < 5 ? frame.slice(-rows) : frame;

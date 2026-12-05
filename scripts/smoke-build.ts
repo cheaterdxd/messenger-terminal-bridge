@@ -35,12 +35,32 @@ try {
   await waitFor(async () => { try { owner = await BridgeClient.localOwner(paths.stateDir); await owner.status(); return true; } catch { return false; } });
   native = Bun.spawn([nativeExecutable, `chrome-extension://${extensionId}/`], { env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   await waitFor(async () => (await owner!.health()).native.some(peer => peer.identity?.buildId === expectedBuild.buildId && peer.runtime === "binary"));
-  native.stdin.write(encodeNativeFrame({ type: "page_snapshot", url: "https://www.facebook.com/messages/t/smoke", activeThreadId: "smoke", threads: [{ id: "smoke", title: "Synthetic smoke", href: "https://www.facebook.com/messages/t/smoke" }], messages: [] }));
+  const history = { id: "history", threadId: "smoke", sender: "Synthetic peer", text: "SYNTHETIC_HISTORY_SMOKE", observedAt: 1 };
+  const snapshot = { type: "page_snapshot" as const, url: "https://www.facebook.com/messages/t/smoke", activeThreadId: "smoke", threads: [{ id: "smoke", title: "Synthetic smoke", href: "https://www.facebook.com/messages/t/smoke", unread: false }], messages: [history] };
+  native.stdin.write(encodeNativeFrame(snapshot));
   await waitFor(async () => (await owner!.threads()).length === 1);
-  terminal = Bun.spawn([executable, "chat", "--plain"], { env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  terminal = Bun.spawn([executable, "chat", "--plain", "--bell"], { env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   let transcript = "";
   const output = (async () => { for await (const chunk of terminal!.stdout as ReadableStream<Uint8Array>) transcript += Buffer.from(chunk).toString(); })();
-  await waitFor(() => transcript.includes("Synthetic smoke"));
+  await waitFor(() => transcript.includes("SYNTHETIC_HISTORY_SMOKE"));
+  const chatCommand = async (text: string, expected: string) => {
+    const start = transcript.length;
+    terminal!.stdin.write(text + "\n");
+    await waitFor(() => transcript.slice(start).includes(expected));
+  };
+  await chatCommand("notifications", "Alerts: 0 conversation(s). Bell on");
+  const arrival = { ...history, id: "arrival", text: "SYNTHETIC_ARRIVAL_SMOKE" };
+  native.stdin.write(encodeNativeFrame({ ...snapshot, messages: [history, arrival] }));
+  native.stdin.write(encodeNativeFrame({ type: "new_message", message: arrival }));
+  await waitFor(() => transcript.includes("SYNTHETIC_ARRIVAL_SMOKE"));
+  await chatCommand("notifications", "Alerts: 1 conversation(s). Bell on");
+  await chatCommand("notifications clear", "Messenger read state is unchanged.");
+  native.stdin.write(encodeNativeFrame({ type: "new_message", message: arrival }));
+  native.stdin.write(encodeNativeFrame({ type: "notice", message: "SYNTHETIC_REPLAY_SMOKE" }));
+  await waitFor(() => transcript.includes("SYNTHETIC_REPLAY_SMOKE"));
+  await chatCommand("notifications", "Alerts: 0 conversation(s). Bell on");
+  await chatCommand("bell off", "Bell off for this chat session.");
+  if (transcript.includes("\x07") || transcript.includes("\x1b")) throw new Error("Compiled plain chat emitted terminal controls");
   terminal.stdin.write("quit\n");
   if (await terminal.exited !== 0) throw new Error("Compiled terminal failed");
   await output;
@@ -71,7 +91,7 @@ try {
   // stop must finish cleanup, not merely acknowledge and race the next start.
   try { await readFile(join(paths.stateDir, "daemon.json")); throw new Error("Stop returned before discovery cleanup"); }
   catch (error: any) { if (error.code !== "ENOENT") throw error; }
-  console.log("PASS: compiled foreground/detached daemon, native framing, chat lifecycle, compiled mode/runtime identity, MCP stdio and Node SDK subscription cancellation; synthetic isolated state only.");
+  console.log("PASS: compiled foreground/detached daemon, native framing, chat lifecycle/notification commands and replay suppression, compiled mode/runtime identity, MCP stdio and Node SDK subscription cancellation; synthetic isolated state only.");
 } finally {
   await detachedOwner?.request("/v1/shutdown", { method: "POST" }).catch(() => {});
   native?.kill(); terminal?.kill(); daemon.kill();
