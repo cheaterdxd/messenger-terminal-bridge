@@ -1,9 +1,11 @@
 import { createHash, createPublicKey, generateKeyPairSync, randomUUID } from "node:crypto";
-import { access, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { access, cp, lstat, mkdir, mkdtemp, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
+import { BridgeClient } from "../src/client.ts";
 import { getBridgePaths } from "../src/platform.ts";
+import { HOST_NAME } from "../src/shared.ts";
 
 // Chrome hashes the DER public key, takes 128 bits, then maps hex digits to a-p.
 // https://chromium.googlesource.com/chromium/src/+/main/components/crx_file/id_util.cc
@@ -21,10 +23,18 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-async function optionalJson(path: string): Promise<any | undefined> {
-  let text: string;
-  try { text = await readFile(path, "utf8"); }
-  catch (error: any) { if (error.code === "ENOENT") return undefined; throw error; }
+async function optionalFile(path: string): Promise<string | undefined> {
+  try {
+    const stat = await lstat(path);
+    if (!stat.isFile() || (process.getuid && stat.uid !== process.getuid())) {
+      throw new Error(`Cannot verify a user-owned regular file at ${path}; nothing was removed.`);
+    }
+    if (stat.size > 64 * 1024) throw new Error(`Unexpected oversized installation file at ${path}; nothing was removed.`);
+    return await readFile(path, "utf8");
+  } catch (error: any) { if (error.code === "ENOENT") return undefined; throw error; }
+}
+
+function parseObject(text: string, path: string): Record<string, unknown> {
   try {
     const value = JSON.parse(text);
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
@@ -32,28 +42,140 @@ async function optionalJson(path: string): Promise<any | undefined> {
   } catch { throw new Error(`Invalid existing JSON at ${path}; inspect it before installing (payload omitted).`); }
 }
 
+async function optionalJson(path: string) {
+  const text = await optionalFile(path);
+  return text === undefined ? undefined : parseObject(text, path);
+}
+
+async function verifyDirectory(path: string) {
+  try {
+    const stat = await lstat(path);
+    if (!stat.isDirectory() || (process.getuid && stat.uid !== process.getuid())) {
+      throw new Error(`Cannot verify a user-owned installation directory at ${path}; nothing was removed.`);
+    }
+  } catch (error: any) { if (error.code !== "ENOENT") throw error; }
+}
+
+type RegistrationFile = { path: string; text: string };
+
+// Read-only preflight accepts a verified older ID; migration happens only after
+// a successful build, under the final installation lock. Never run old launchers.
 export async function inspectLinuxInstall(home: string) {
   const paths = getBridgePaths("linux", home);
-  try {
-    await access(join(paths.stateDir, "daemon.json"));
-    throw new Error(`Existing daemon discovery found. Stop the daemon first: ${shellQuote(join(paths.stateDir, "bin/fbterm"))} daemon stop. If it is stale, inspect it with doctor; the installer will not delete it.`);
-  } catch (error: any) { if (error.code !== "ENOENT") throw error; }
   const extensionDirectory = join(paths.stateDir, "extension");
+  await verifyDirectory(paths.stateDir);
+  await verifyDirectory(extensionDirectory);
   const manifest = await optionalJson(join(extensionDirectory, "manifest.json"));
-  const config = await optionalJson(paths.configPath);
-  if (manifest && typeof manifest.key !== "string") throw new Error("The existing installed extension has no public key. Move it aside intentionally before quick installation.");
-  const key: string | undefined = manifest?.key;
-  const extensionId = key === undefined ? undefined : extensionIdFromKey(key);
-  if (config && (!extensionId || config.extensionId !== extensionId)) {
-    throw new Error("A different extension is already registered. Disable/remove the old extension and run uninstall-host --yes with your current CLI before quick installation. Credentials are retained; no registration was replaced.");
+  if (manifest && (manifest.manifest_version !== 3 || typeof manifest.key !== "string")) {
+    throw new Error("Cannot verify the existing installed extension/public key; nothing was removed.");
   }
-  return { paths, extensionDirectory, key, extensionId };
+  const key = typeof manifest?.key === "string" ? manifest.key : undefined;
+  const extensionId = key === undefined ? undefined : extensionIdFromKey(key);
+  const registrationFiles: RegistrationFile[] = [];
+  for (const path of [paths.configPath, paths.manifestPath, paths.hostPath]) {
+    const text = await optionalFile(path);
+    if (text !== undefined) registrationFiles.push({ path, text });
+  }
+  const configText = registrationFiles.find(file => file.path === paths.configPath)?.text;
+  const config = configText === undefined ? undefined : parseObject(configText, paths.configPath);
+  if (config && (typeof config.extensionId !== "string" || !/^[a-p]{32}$/.test(config.extensionId)
+    || Object.keys(config).some(key => key !== "extensionId"))) {
+    throw new Error("Cannot verify the existing fbterm extension-ID configuration; nothing was removed (payload omitted).");
+  }
+  let registeredExtensionId = config?.extensionId as string | undefined;
+  const hostText = registrationFiles.find(file => file.path === paths.manifestPath)?.text;
+  if (hostText !== undefined) {
+    const host = parseObject(hostText, paths.manifestPath);
+    const origin = Array.isArray(host.allowed_origins) && host.allowed_origins.length === 1 ? host.allowed_origins[0] : undefined;
+    const id = typeof origin === "string" ? /^chrome-extension:\/\/([a-p]{32})\/$/.exec(origin)?.[1] : undefined;
+    if (host.name !== HOST_NAME || host.type !== "stdio" || typeof host.path !== "string"
+      || ![paths.hostPath, join(paths.stateDir, "bin/fbterm-native-host")].includes(host.path)
+      || !id || (registeredExtensionId !== undefined && id !== registeredExtensionId)) {
+      throw new Error("Cannot verify the existing native-host manifest as this user's fbterm registration; nothing was removed (payload omitted).");
+    }
+    registeredExtensionId = id;
+  }
+  const launcher = registrationFiles.find(file => file.path === paths.hostPath)?.text;
+  if (launcher !== undefined) {
+    const match = /^#!\/bin\/sh\nexec ('(?:[^'\r\n]|'\\'')*') ('(?:[^'\r\n]|'\\'')*') "\$@"\n$/.exec(launcher);
+    const unquote = (value: string) => value.slice(1, -1).replaceAll("'\\''", "'");
+    if (!match || !unquote(match[1]).startsWith("/") || !unquote(match[2]).startsWith("/") || !unquote(match[2]).endsWith("/src/native-host.ts")) {
+      throw new Error("Cannot verify the existing fbterm source launcher; nothing was removed (payload omitted).");
+    }
+  }
+  const daemonPresent = await optionalFile(join(paths.stateDir, "daemon.json")) !== undefined;
+  return { paths, extensionDirectory, key, extensionId, registrationFiles, registeredExtensionId, daemonPresent };
+}
+
+async function stopLinuxDaemon(home: string) {
+  const paths = getBridgePaths("linux", home);
+  const discoveryPath = join(paths.stateDir, "daemon.json");
+  const original = await optionalFile(discoveryPath);
+  if (original !== undefined) {
+    const discovery = parseObject(original, discoveryPath);
+    const owner = (await optionalFile(join(paths.stateDir, "owner-token")))?.trim();
+    if (discovery.version !== 1 || !Number.isSafeInteger(discovery.pid) || Number(discovery.pid) <= 0
+      || typeof discovery.url !== "string" || typeof discovery.token !== "string"
+      || !owner || !/^[a-f0-9]{64}$/.test(owner) || discovery.token !== owner) {
+      throw new Error("Cannot verify existing daemon discovery against the saved owner credential; nothing was removed (payload omitted).");
+    }
+    try {
+      const client = new BridgeClient({ url: discovery.url, token: owner });
+      const status = await client.request("/v1/status", { signal: AbortSignal.timeout(3_000) });
+      if (status?.version !== 1 || status.principal?.id !== "owner" || status.principal?.admin !== true) throw new Error();
+      if (await optionalFile(discoveryPath) !== original || (await optionalFile(join(paths.stateDir, "owner-token")))?.trim() !== owner) throw new Error();
+      console.log("Verified the existing fbterm daemon with the saved owner credential; stopping it...");
+      await client.request("/v1/shutdown", { method: "POST", signal: AbortSignal.timeout(3_000) });
+    } catch {
+      throw new Error("Cannot verify/stop the existing fbterm daemon. Registration was not removed. Inspect it with doctor; stale/unknown discovery is not deleted automatically (payload omitted).");
+    }
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const current = await optionalFile(discoveryPath);
+      if (current === undefined) break;
+      if (current !== original) throw new Error("Daemon discovery changed during shutdown; installation stopped before unregistering.");
+      if (attempt === 49) throw new Error("Daemon shutdown has not completed; registration was not removed. Inspect it before retrying.");
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
+  // No unlink/kill fallback: a native endpoint without verified discovery might
+  // still belong to a live process. Chrome clients are released by normal stop.
+  try {
+    await lstat(paths.socketPath);
+    throw new Error("A native endpoint remains without a stopped, verified daemon; nothing was unregistered. Inspect it before retrying.");
+  } catch (error: any) { if (error.code !== "ENOENT") throw error; }
+}
+
+export async function unregisterLinuxHost(home: string) {
+  const existing = await inspectLinuxInstall(home);
+  await stopLinuxDaemon(home);
+  const current = await inspectLinuxInstall(home);
+  if (current.daemonPresent || JSON.stringify(current.registrationFiles) !== JSON.stringify(existing.registrationFiles)) {
+    throw new Error("Existing registration changed during verification; nothing was unregistered.");
+  }
+  if (!existing.registrationFiles.length) return { backupDirectory: undefined, previousExtensionId: undefined };
+  await mkdir(existing.paths.stateDir, { recursive: true, mode: 0o700 });
+  const backupDirectory = await mkdtemp(join(existing.paths.stateDir, ".registration-previous-"));
+  try {
+    for (const file of existing.registrationFiles) await writeFile(join(backupDirectory, basename(file.path)), file.text, { mode: 0o600, flag: "wx" });
+    for (const file of existing.registrationFiles) {
+      if (await optionalFile(file.path) !== file.text) throw new Error();
+    }
+    for (const file of existing.registrationFiles) await unlink(file.path);
+  } catch {
+    throw new Error(`Could not finish unregistering the verified fbterm host. Previous registration files retained at ${backupDirectory}; credentials were not removed.`);
+  }
+  console.log(`Verified and unregistered previous fbterm host${existing.registeredExtensionId ? ` (${existing.registeredExtensionId})` : ""}. Credentials and installed extension identity were retained.`);
+  return { backupDirectory, previousExtensionId: existing.registeredExtensionId };
 }
 
 // File-only operation, also exercised with temporary homes on Windows.
 // The source extension is untouched; only the installed copy receives a key.
 export async function prepareLinuxExtension(sourceDirectory: string, home: string) {
   const existing = await inspectLinuxInstall(home);
+  if (existing.daemonPresent) throw new Error("Stop the daemon first through verified setup before replacing extension files.");
+  if (existing.registeredExtensionId && existing.registeredExtensionId !== existing.extensionId) {
+    throw new Error("Run verified registration cleanup before replacing an older extension ID.");
+  }
   const source = await optionalJson(join(sourceDirectory, "manifest.json"));
   if (source?.manifest_version !== 3) throw new Error("Missing/invalid built extension manifest.");
   const key = existing.key ?? generateKeyPairSync("rsa", {
@@ -97,9 +219,16 @@ async function setup(startDaemon: boolean) {
     throw error;
   }
   let backupDirectory: string | undefined;
+  let registrationBackupDirectory: string | undefined;
   try {
+    if ((await optionalJson(join(distribution, "extension/manifest.json")))?.manifest_version !== 3) throw new Error("Missing/invalid built extension manifest.");
+    const removed = await unregisterLinuxHost(home);
+    registrationBackupDirectory = removed.backupDirectory;
     const prepared = await prepareLinuxExtension(join(distribution, "extension"), home);
     backupDirectory = prepared.backupDirectory;
+    if (removed.previousExtensionId && removed.previousExtensionId !== prepared.extensionId) {
+      console.log("The previous extension ID is no longer registered. Disable/remove that old extension in Chrome and load the installed directory printed below.");
+    }
     const installedBinary = join(paths.stateDir, "bin/fbterm");
     const run = (binary: string, args: string[]) => {
       const result = Bun.spawnSync([binary, ...args], { stdout: "inherit", stderr: "inherit" });
@@ -109,8 +238,11 @@ async function setup(startDaemon: boolean) {
     if (startDaemon) run(installedBinary, ["daemon", "start"]);
     if (backupDirectory) await rm(backupDirectory, { recursive: true, force: true });
     backupDirectory = undefined;
+    if (registrationBackupDirectory) await rm(registrationBackupDirectory, { recursive: true, force: true });
+    registrationBackupDirectory = undefined;
     console.log(`\nInstalled for this user. ${startDaemon ? "Daemon started." : "Daemon was not started."}\n\n1. Open chrome://extensions, enable Developer mode, choose Load unpacked:\n   ${prepared.extensionDirectory}\n2. Open/reload Messenger.\n3. Run in your terminal:\n   ${shellQuote(installedBinary)} ${startDaemon ? "chat" : "daemon start"}\n${startDaemon ? "" : `   ${shellQuote(installedBinary)} chat\n`}\nExtension ID (already registered): ${prepared.extensionId}\nKeep the installed extension directory. No PATH/profile, browser settings, boot service, or message sends were changed.`);
   } finally {
+    if (registrationBackupDirectory) console.error(`Previous registration files retained at ${registrationBackupDirectory}; installation did not complete.`);
     if (backupDirectory) console.error(`Previous extension files retained at ${backupDirectory}; installation did not complete.`);
     await rm(lock, { recursive: true, force: true });
   }

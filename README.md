@@ -46,6 +46,8 @@ Requires **Linux x86_64 with glibc** and an existing native Google Chrome instal
 
 Then load the extension directory printed by the installer (normally `~/.local/share/fbterm/extension`) through Chrome Developer mode, open/reload Messenger, and run `~/.local/share/fbterm/bin/fbterm chat`. No extension ID needs to be copied: the installed extension receives a public key whose ID is registered in advance and retained on reinstall. Load the installed copy, not the repository's `extension/` directory. The runtime no longer needs the checkout or Bun after successful installation.
 
+On every run, the installer checks existing fbterm files. After the new build succeeds, it authenticates and stops a verified existing daemon, then backs up and unregisters the verified old native host before installation, including a manual registration with a different extension ID. Credentials and an existing quick-install extension key/ID are retained. Disable/remove the old extension in Chrome when migrating; Chrome's extension list is not edited automatically. Unknown/corrupt registrations or unverifiable daemon discovery are preserved for inspection.
+
 No PATH/profile changes or boot service are added; Chrome is not installed and no messages are sent. See [quick setup, upgrades and limits](docs/distribution.md#linux-one-command-setup).
 
 ### From source (Windows or Linux)

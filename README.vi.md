@@ -30,7 +30,11 @@ Sau khi xong:
 2. Mở/reload Messenger.
 3. Mở chat bằng `~/.local/share/fbterm/bin/fbterm chat`.
 
-**Không cần copy/nhập Extension ID.** Script gắn public key vào bản extension đã cài và đăng ký đúng ID trước khi bạn load; key được giữ khi cài lại, còn extension trong repo không đổi. Sau khi cài thành công, runtime không phụ thuộc checkout hay Bun. Script không sửa PATH/profile, không cài Chrome, không tạo service tự chạy khi boot và không gửi tin nhắn. Xem [cài nhanh, nâng cấp và giới hạn](docs/distribution.md#linux-one-command-setup).
+**Không cần copy/nhập Extension ID.** Script gắn public key vào bản extension đã cài và đăng ký đúng ID trước khi bạn load; key được giữ khi cài lại, còn extension trong repo không đổi. Sau khi cài thành công, runtime không phụ thuộc checkout hay Bun.
+
+**Mỗi lần chạy đều kiểm tra bản cũ.** Sau khi build mới thành công, script xác thực daemon cũ bằng quyền owner, dừng daemon đã xác minh, sao lưu và gỡ đăng ký native host cũ rồi cài mới, kể cả khi bản cài thủ công dùng Extension ID khác. Token và key/ID của bản quick install được giữ lại. Khi chuyển từ bản cũ, bạn vẫn cần tắt/gỡ extension cũ trong Chrome và load đường dẫn mới; script không sửa danh sách extension của trình duyệt. Cấu hình hỏng, không nhận diện được hoặc daemon không xác minh được sẽ được giữ nguyên để kiểm tra.
+
+Script không sửa PATH/profile, không cài Chrome, không tạo service tự chạy khi boot và không gửi tin nhắn. Xem [cài nhanh, nâng cấp và giới hạn](docs/distribution.md#linux-one-command-setup).
 
 ## Cài từ source
 
