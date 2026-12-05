@@ -13,7 +13,8 @@ for argument in "$@"; do
     --help|-h)
       printf '%s\n' 'Usage: bash scripts/install-linux.sh [--no-start] [--no-system-deps]' \
         'Linux x86_64 + glibc; Google Chrome must already be installed.' \
-        'Downloads pinned Bun if necessary, builds, installs for this user, and starts the daemon.' \
+        'Downloads pinned Bun if necessary, builds, migrates verified old host registration, and starts the daemon.' \
+        'A verified existing daemon is stopped before installation; credentials and installed extension identity are retained.' \
         'Missing curl/unzip can be installed with sudo apt-get on Debian/Ubuntu.'
       exit 0 ;;
     *) printf 'Unknown option: %s\n' "$argument" >&2; exit 1 ;;
@@ -71,7 +72,9 @@ fi
 export PATH="$(dirname -- "$bun_executable"):$PATH"
 cd -- "$repo_dir"
 
-# Reject incompatible registrations/running daemons before rebuilding anything.
+# Inspect without stopping/removing anything. Migrate a verified registration
+# only after the new build succeeds, under the final installation lock.
+printf '%s\n' 'Checking existing fbterm registration (read-only)...'
 "$bun_executable" scripts/setup-linux.ts --check
 "$bun_executable" install --frozen-lockfile
 "$bun_executable" run build
