@@ -86,6 +86,9 @@ export class TerminalUI {
   private title = "No conversation selected";
   private connected = false;
   private threadCount = 0;
+  private healthLine = "";
+  private healthAction = "";
+  private healthWarning = false;
 
   constructor(options: { input?: Input; output?: Output; error?: Writable; plain?: boolean } = {}) {
     this.input = options.input || process.stdin;
@@ -121,6 +124,11 @@ export class TerminalUI {
     if (context.title !== undefined) this.title = context.title;
     if (context.connected !== undefined) this.connected = context.connected;
     if (context.threadCount !== undefined) this.threadCount = context.threadCount;
+    this.schedule();
+  }
+
+  setRuntimeHealth(summary: { line: string; action: string; warning: boolean }) {
+    this.healthLine = summary.line; this.healthAction = summary.action; this.healthWarning = summary.warning;
     this.schedule();
   }
 
@@ -201,10 +209,10 @@ export class TerminalUI {
     const input = inputViewport(confirming ? "answer> " : prompt, this.readline.line, this.readline.cursor, width);
     const status = confirming ? `Confirm: ${prompt}` : this.scrollOffset
       ? `History · ${this.unread} new update(s) · PgDn to return to latest`
-      : `Live · ${this.threadCount} conversations · messages shown here are DOM observations`;
+      : this.healthAction || `Live · ${this.threadCount} conversations · messages shown here are DOM observations`;
     const frame = [
       `${ESC}1;34m${fit(`Messenger  ${this.connected ? "connected" : "waiting for browser"}  |  ${this.title}`, width)}${ESC}0m`,
-      `${ESC}90m${"─".repeat(width)}${ESC}0m`,
+      `${ESC}${this.healthWarning ? "33" : "90"}m${this.healthLine ? fit(this.healthLine, width) : "─".repeat(width)}${ESC}0m`,
       ...visible,
       `${ESC}${confirming ? "33" : "90"}m${fit(status, width)}${ESC}0m`,
       input.text,

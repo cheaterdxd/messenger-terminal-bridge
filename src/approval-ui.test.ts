@@ -23,7 +23,7 @@ test("owner approval reviews exact payload and cannot be interleaved with a seco
   const decoder = new JsonLineDecoder();
   socket.on("data", chunk => frames.push(...decoder.push(chunk)));
   socket.on("error", () => {});
-  let child: ReturnType<typeof Bun.spawn> | undefined;
+  let child: Bun.Subprocess<"pipe", "pipe", "pipe"> | undefined;
   try {
     await waitFor(() => frames.length >= 2);
     socket.write(JSON.stringify({ type: "browser_event", event: { type: "page_snapshot", url: "https://www.facebook.com/messages/t/t1", activeThreadId: "t1", threads: [{ id: "t1", title: "Synthetic recipient", href: "https://www.facebook.com/messages/t/t1" }], messages: [] } }) + "\n");

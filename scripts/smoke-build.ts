@@ -13,6 +13,7 @@ const suffix = process.platform === "win32" ? ".exe" : "";
 const directory = resolve("dist", `fbterm-${os}-x64`);
 const executable = join(directory, "fbterm" + suffix);
 const nativeExecutable = join(directory, "fbterm-native-host" + suffix);
+const expectedBuild = JSON.parse(await readFile(join(directory, "BUILD.json"), "utf8"));
 const version = Bun.spawnSync([executable, "--version"]);
 if (version.exitCode !== 0 || version.stdout.toString().trim() !== "0.2.0") throw new Error("Compiled CLI version smoke failed");
 const dir = await mkdtemp(join(tmpdir(), "fbterm-binary-smoke-"));
@@ -22,8 +23,8 @@ await mkdir(paths.stateDir, { recursive: true });
 const extensionId = "a".repeat(32);
 await writeFile(paths.configPath, JSON.stringify({ extensionId }));
 const daemon = Bun.spawn([executable, "daemon", "run", "--port", "0"], { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-let native: ReturnType<typeof Bun.spawn> | undefined;
-let terminal: ReturnType<typeof Bun.spawn> | undefined;
+let native: Bun.Subprocess<"pipe", "pipe", "pipe"> | undefined;
+let terminal: Bun.Subprocess<"pipe", "pipe", "pipe"> | undefined;
 let detachedOwner: BridgeClient | undefined;
 async function waitFor(check: () => boolean | Promise<boolean>) {
   const deadline = Date.now() + 10_000;
@@ -33,7 +34,7 @@ try {
   let owner: BridgeClient | undefined;
   await waitFor(async () => { try { owner = await BridgeClient.localOwner(paths.stateDir); await owner.status(); return true; } catch { return false; } });
   native = Bun.spawn([nativeExecutable, `chrome-extension://${extensionId}/`], { env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
-  await waitFor(async () => (await owner!.status()).connected);
+  await waitFor(async () => (await owner!.health()).native.some(peer => peer.identity?.buildId === expectedBuild.buildId && peer.runtime === "binary"));
   native.stdin.write(encodeNativeFrame({ type: "page_snapshot", url: "https://www.facebook.com/messages/t/smoke", activeThreadId: "smoke", threads: [{ id: "smoke", title: "Synthetic smoke", href: "https://www.facebook.com/messages/t/smoke" }], messages: [] }));
   await waitFor(async () => (await owner!.threads()).length === 1);
   terminal = Bun.spawn([executable, "chat", "--plain"], { env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
@@ -47,7 +48,7 @@ try {
   // Keep Chrome-side stdin open: stopping the daemon must still terminate
   // the native host so the extension can reconnect after a daemon restart.
   // The bundled SDK must load in ordinary Node, not only in Bun.
-  const node = Bun.spawnSync(["node", "--input-type=module", "-e", `const {BridgeClient}=await import(${JSON.stringify(pathToFileURL(resolve("dist/sdk/client.js")).href)}); const c=new BridgeClient({url:${JSON.stringify(owner!.url)},token:process.env.SMOKE_TOKEN}); if((await c.threads()).length!==1) process.exit(1);`], { env: { ...process.env, SMOKE_TOKEN: (JSON.parse(await readFile(join(paths.stateDir, "daemon.json"), "utf8"))).token } });
+  const node = Bun.spawnSync(["node", "--input-type=module", "-e", `const {BridgeClient}=await import(${JSON.stringify(pathToFileURL(resolve("dist/sdk/client.js")).href)}); const c=new BridgeClient({url:${JSON.stringify(owner!.url)},token:process.env.SMOKE_TOKEN}); if((await c.threads()).length!==1 || (await c.health()).daemon.buildId!==${JSON.stringify(expectedBuild.buildId)}) process.exit(1); const controls=[new AbortController(),new AbortController()]; const streams=controls.map(control=>c.events({signal:control.signal})); await Promise.all(streams.map(stream=>stream.next())); const pending=Promise.all(streams.map(stream=>stream.next())); const deadline=setTimeout(()=>process.exit(1),3000); deadline.unref(); controls.forEach(control=>control.abort()); await pending; clearTimeout(deadline);`], { env: { ...process.env, SMOKE_TOKEN: (JSON.parse(await readFile(join(paths.stateDir, "daemon.json"), "utf8"))).token } });
   if (node.exitCode !== 0) throw new Error("Built Node SDK smoke failed");
   const mcpToken = await owner!.createToken("Compiled MCP smoke", ["read"]);
   const transport = new StdioClientTransport({ command: executable, args: ["mcp"], env: { ...Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => typeof entry[1] === "string")), FBTERM_URL: owner!.url, FBTERM_TOKEN: mcpToken.token, FBTERM_TOKEN_FILE: "", FBTERM_MCP_WRITE: "0" }, stderr: "pipe" });
@@ -70,7 +71,7 @@ try {
   // stop must finish cleanup, not merely acknowledge and race the next start.
   try { await readFile(join(paths.stateDir, "daemon.json")); throw new Error("Stop returned before discovery cleanup"); }
   catch (error: any) { if (error.code !== "ENOENT") throw error; }
-  console.log("PASS: compiled foreground/detached daemon, native framing, chat lifecycle, compiled mode, MCP stdio and Node SDK; synthetic isolated state only.");
+  console.log("PASS: compiled foreground/detached daemon, native framing, chat lifecycle, compiled mode/runtime identity, MCP stdio and Node SDK subscription cancellation; synthetic isolated state only.");
 } finally {
   await detachedOwner?.request("/v1/shutdown", { method: "POST" }).catch(() => {});
   native?.kill(); terminal?.kill(); daemon.kill();

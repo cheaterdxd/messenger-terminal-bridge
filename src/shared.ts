@@ -1,3 +1,5 @@
+import { isBrowserHealth, type BrowserHealthEvent } from "./runtime-health.ts";
+
 export const HOST_NAME = "com.local.fbterm";
 export const MAX_NATIVE_MESSAGE_BYTES = 1024 * 1024;
 export const MAX_LOCAL_FRAME_BYTES = 8 * 1024 * 1024;
@@ -28,6 +30,7 @@ export type PageSnapshot = {
 };
 
 export type BridgeEvent =
+  | BrowserHealthEvent
   | PageSnapshot
   | { type: "new_message"; message: ChatMessage }
   | { type: "send_result"; requestId: string; threadId: string; status: "confirmed" | "observed" | "unknown" | "failed"; error?: string }
@@ -83,6 +86,7 @@ function isThreadSummary(value: unknown): value is ThreadSummary {
 
 export function isBridgeEvent(value: unknown): value is BridgeEvent {
   if (!isRecord(value) || typeof value.type !== "string") return false;
+  if (value.type === "bridge_health") return isBrowserHealth(value);
   if (value.type === "notice") return typeof value.message === "string" && value.message.length <= 2_000;
   if (value.type === "new_message") return isChatMessage(value.message);
   if (value.type === "send_result") {
@@ -107,7 +111,7 @@ export function encodeNativeFrame(value: unknown): Buffer {
 }
 
 export class NativeFrameDecoder {
-  #buffer = Buffer.alloc(0);
+  #buffer: Buffer = Buffer.alloc(0);
 
   push(chunk: Buffer): unknown[] {
     this.#buffer = this.#buffer.length ? Buffer.concat([this.#buffer, chunk]) : chunk;
@@ -128,7 +132,8 @@ export class JsonLineDecoder {
   #pending = "";
   #textDecoder = new TextDecoder("utf-8", { fatal: true });
 
-  push(chunk: Buffer): unknown[] {
+  push(chunk: Buffer | string): unknown[] {
+    if (typeof chunk === "string") chunk = Buffer.from(chunk, "utf8");
     const lines = (this.#pending + this.#textDecoder.decode(chunk, { stream: true })).split("\n");
     this.#pending = lines.pop() ?? "";
     if (Buffer.byteLength(this.#pending) > MAX_LOCAL_FRAME_BYTES) throw new Error("Local bridge frame exceeds 8 MiB");

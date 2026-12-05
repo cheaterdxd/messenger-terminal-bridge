@@ -7,7 +7,7 @@ const root = resolve(import.meta.dir, "..");
 async function markdownFiles(directory: string): Promise<string[]> {
   const files: string[] = [];
   for (const entry of await readdir(directory, { withFileTypes: true })) {
-    if ([".git", "node_modules", "dist", "coverage"].includes(entry.name)) continue;
+    if ([".git", "node_modules", "dist", "coverage", "test-results", "playwright-report"].includes(entry.name)) continue;
     const path = join(directory, entry.name);
     if (entry.isDirectory()) files.push(...await markdownFiles(path));
     else if (entry.isFile() && path.endsWith(".md")) files.push(path);
@@ -63,6 +63,9 @@ test("CI is restricted, pinned and runs the locked Windows/Linux test matrix", a
   for (const step of steps.filter((step: any) => step.uses)) expect(step.uses).toMatch(/@[a-f0-9]{40}$/);
   expect(steps.some((step: any) => step.run === "bun install --frozen-lockfile")).toBe(true);
   expect(steps.some((step: any) => step.run === "bun test")).toBe(true);
+  expect(steps.some((step: any) => step.run === "bun run build:info")).toBe(true);
+  expect(steps.some((step: any) => step.run === "bun run typecheck")).toBe(true);
+  expect(steps.some((step: any) => step.run === "bun run test:browser")).toBe(true);
   expect(steps.find((step: any) => step.uses?.startsWith("actions/checkout@")).with["persist-credentials"]).toBe(false);
 });
 

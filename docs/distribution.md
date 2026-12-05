@@ -20,6 +20,7 @@ dist/
   fbterm-windows-x64/       # if selected
     fbterm.exe
     fbterm-native-host.exe
+    BUILD.json
     extension/
     LICENSE
     INSTALL.txt
@@ -27,12 +28,14 @@ dist/
   fbterm-linux-x64/         # if selected
     fbterm
     fbterm-native-host
+    BUILD.json
     extension/
     LICENSE
     INSTALL.txt
     THIRD_PARTY_NOTICES/
   sdk/
     client.js
+    BUILD.json
     types/*.d.ts
     package.json
     LICENSE
@@ -45,6 +48,8 @@ The build clears its generated `dist/` directory first. It includes installed de
 The build uses Bun's x64 baseline targets. Linux target uses the standard Bun Linux runtime (not a promise of compatibility with every libc/distro). ARM/macOS builds and signed MSI/deb/rpm installers are not included. The executable's `install` subcommand is the per-user native-host installer. These artifacts do not require Bun to run; the SDK needs Node 20+ or Bun.
 
 Checksums cover the compiled binaries. From `dist/`, Linux can run `sha256sum -c SHA256SUMS`; Windows can compare `Get-FileHash -Algorithm SHA256` against the listed entry. A checksum from the same untrusted download is not a signature. No signing key or verified remote release is claimed.
+
+`BUILD.json` records the deterministic version/build/protocol identity embedded in the binaries and shipped extension. Compare with `fbterm doctor`; a hash is not a signature. Source/build regeneration does not update a process or script already running. See [runtime health](runtime-health.md).
 
 The smoke script runs the host binaries with isolated synthetic state: foreground/detached daemon startup, compiled native framing, compiled chat opening/closing, Node SDK access, compiled MCP stdio and shutdown. Cross-compilation alone is not execution validation; CI runs a host build/smoke on both OSes.
 

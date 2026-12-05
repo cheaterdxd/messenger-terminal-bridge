@@ -5,6 +5,8 @@ import { BridgeClient } from "./client.ts";
 import { getBridgePaths, WINDOWS_REGISTRY_KEY } from "./platform.ts";
 import { readConnection, validScopes } from "./daemon-config.ts";
 import { installHost } from "./install.ts";
+import { RUNTIME_BUILD } from "./runtime-build.ts";
+import { summarizeHealth, type RuntimeHealth } from "./runtime-health.ts";
 import type { Scope } from "./api-types.ts";
 
 const compiled = Boolean((globalThis as any).__FBTERM_COMPILED__);
@@ -21,9 +23,15 @@ export async function main() {
     const paths = getBridgePaths();
     let hostManifestPresent = false;
     let daemonReachable = false;
+    let runtime: RuntimeHealth | undefined;
     try { await access(paths.manifestPath); hostManifestPresent = true; } catch {}
-    try { await (await owner()).status(); daemonReachable = true; } catch {}
-    console.log(JSON.stringify({ version: "0.2.0", compiled, platform: process.platform, stateDir: paths.stateDir, hostManifestPresent, daemonReachable }));
+    try {
+      const client = await owner(); await client.status(); daemonReachable = true;
+      try { runtime = await client.health(); } catch { /* legacy daemon: unknown, not falsely compatible */ }
+    } catch {}
+    console.log(JSON.stringify({ version: RUNTIME_BUILD.version, compiled, platform: process.platform, stateDir: paths.stateDir,
+      hostManifestPresent, daemonReachable, expected: RUNTIME_BUILD, runtime: runtime || null,
+      guidance: daemonReachable ? summarizeHealth(runtime, RUNTIME_BUILD) : { line: "Daemon unavailable", action: "Start the daemon; do not delete an endpoint owned by another process.", warning: true } }));
     return;
   }
   if (command === "chat") { await import("./terminal.ts"); return; }

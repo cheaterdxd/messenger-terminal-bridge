@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { getBridgePaths } from "./platform.ts";
 import { JsonLineDecoder, isBridgeEvent, isBrowserCommand, isRecord, type BridgeEvent, type BrowserCommand, type ChatMessage, type ThreadSummary } from "./shared.ts";
+import { RUNTIME_BUILD } from "./runtime-build.ts";
+import { isIdentity, isBrowserHealth, isPageObservation, type RuntimeHealth, type RuntimeIdentity, type PageObservation } from "./runtime-health.ts";
 import { API_VERSION, type ApiEvent, type Scope, type SendRecord } from "./api-types.ts";
 import { loadOwner, secureDirectory, tokenHash, newToken, validScopes, writePrivate, type Principal } from "./daemon-config.ts";
 
@@ -30,6 +32,10 @@ export async function startDaemon(options: { port?: number; stateDir?: string; s
   } catch (error: any) { if (error.code !== "ENOENT") throw error; }
   const clients = new Set<Socket>();
   const routes = new Map<Socket, Map<number | undefined, Set<string>>>();
+  const cleanIdentity = (identity: RuntimeIdentity): RuntimeIdentity => ({ version: identity.version, buildId: identity.buildId, protocol: identity.protocol });
+  const cleanPage = (page: PageObservation): PageObservation => ({ threadId: page.threadId, editorAvailable: page.editorAvailable, editorWritable: page.editorWritable, visibility: page.visibility });
+  const peers = new Map<Socket, { id: string; identity?: RuntimeIdentity; runtime?: "source" | "binary"; worker?: RuntimeIdentity; workerSeen: number;
+    pages: Map<number | undefined, { content?: RuntimeIdentity; page?: PageObservation; lastSeenAt: number }> }>();
   const threads = new Map<string, ThreadSummary>();
   const messages = new Map<string, ChatMessage>();
   const sends = new Map<string, SendRecord & { socket?: Socket; tabId?: number }>();
@@ -42,7 +48,13 @@ export async function startDaemon(options: { port?: number; stateDir?: string; s
   let tokenWrite = Promise.resolve();
   const persistTokens = () => (tokenWrite = tokenWrite.catch(() => {}).then(() => writePrivate(tokensPath, [...tokens.values()])));
   const publicSend = (send: SendRecord) => { const { socket, tabId, ...result } = send as any; return result as SendRecord; };
-  const state = () => ({ connected: clients.size > 0, connections: clients.size, activeThreadId, threads: [...threads.values()], messages: [...messages.values()] });
+  const health = (): RuntimeHealth => ({ schema: 1, daemon: RUNTIME_BUILD,
+    native: [...peers.values()].map(peer => ({ id: peer.id, identity: peer.identity, runtime: peer.runtime })),
+    pages: [...peers.values()].flatMap<RuntimeHealth["pages"][number]>(peer => peer.pages.size
+      ? [...peer.pages].map(([tabId, page]) => ({ connectionId: peer.id, tabId, worker: peer.worker, ...page }))
+      : peer.worker ? [{ connectionId: peer.id, worker: peer.worker, lastSeenAt: peer.workerSeen }] : []),
+  });
+  const state = () => ({ connected: clients.size > 0, connections: clients.size, activeThreadId, threads: [...threads.values()], messages: [...messages.values()], health: health() });
   const emit = (payload: any) => {
     const event = { version: API_VERSION, sequence: ++sequence, ...payload } as ApiEvent;
     for (const subscriber of subscribers) if (payload.kind !== "approval" || subscriber.principal.admin) subscriber.write(event);
@@ -54,7 +66,24 @@ export async function startDaemon(options: { port?: number; stateDir?: string; s
   };
   const onBrowserEvent = (socket: Socket, event: BridgeEvent) => {
     const tabId = Number.isInteger((event as any).tabId) && (event as any).tabId >= 0 ? (event as any).tabId as number : undefined;
-    if (event.type === "notice" && Number.isInteger((event as any).closedTabId)) routes.get(socket)?.delete((event as any).closedTabId);
+    const peer = peers.get(socket)!;
+    if (event.type === "bridge_health" && isBrowserHealth(event)) {
+      peer.worker = cleanIdentity(event.worker); peer.workerSeen = now();
+      if (event.content || event.page) {
+        if (!peer.pages.has(tabId) && peer.pages.size >= 32) return;
+        peer.pages.set(tabId, { content: event.content ? cleanIdentity(event.content) : undefined, page: event.page ? cleanPage(event.page) : undefined, lastSeenAt: now() });
+      }
+      emit({ kind: "health", health: health() });
+      return;
+    }
+    // Legacy workers can forward additive content metadata without emitting
+    // bridge_health; report exactly what was observed, not an invented worker.
+    if (isIdentity((event as any).bridgeBuild) && isPageObservation((event as any).pageHealth)
+      && (peer.pages.has(tabId) || peer.pages.size < 32)) peer.pages.set(tabId, { content: cleanIdentity((event as any).bridgeBuild), page: cleanPage((event as any).pageHealth), lastSeenAt: now() });
+    if (event.type === "notice" && Number.isInteger((event as any).closedTabId)) {
+      routes.get(socket)?.delete((event as any).closedTabId); peer.pages.delete((event as any).closedTabId);
+      emit({ kind: "health", health: health() });
+    }
     if (event.type === "page_snapshot") {
       const tabs = routes.get(socket)!;
       if (!tabs.has(tabId) && tabs.size >= 32) return;
@@ -76,7 +105,13 @@ export async function startDaemon(options: { port?: number; stateDir?: string; s
       .filter(([, ids]) => !("threadId" in command) || ids.has(command.threadId)).map(([tabId]) => ({ socket, tabId })));
     if (!candidates.length) throw new HttpError(503, "No connected browser tab owns this conversation. Reload Messenger or refresh its snapshot.");
     if (candidates.length !== 1) throw new HttpError(409, "Ambiguous browser route. Keep this conversation in one connected Messenger tab.");
-    return candidates[0];
+    const selected = candidates[0];
+    if (command.type !== "refresh" && command.type !== "set_trace") {
+      const peer = peers.get(selected.socket)!;
+      const identities = [peer.identity, peer.worker, peer.pages.get(selected.tabId)?.content];
+      if (identities.some(identity => identity && identity.protocol !== RUNTIME_BUILD.protocol)) throw new HttpError(409, "Browser component protocol is incompatible. Update/reload the identified component; no command was dispatched.");
+    }
+    return selected;
   };
   const dispatch = (command: BrowserCommand, selected?: { socket: Socket; tabId?: number }) => {
     const { socket, tabId } = selected || selectRoute(command);
@@ -85,14 +120,21 @@ export async function startDaemon(options: { port?: number; stateDir?: string; s
   };
   const server = createServer(socket => {
     clients.add(socket); routes.set(socket, new Map());
+    peers.set(socket, { id: randomUUID(), workerSeen: 0, pages: new Map() });
     const decoder = new JsonLineDecoder();
     socket.on("data", chunk => {
-      try { for (const value of decoder.push(chunk)) if (isRecord(value) && value.type === "browser_event" && isBridgeEvent(value.event)) onBrowserEvent(socket, value.event); }
+      try { for (const value of decoder.push(chunk)) {
+        if (isRecord(value) && value.type === "native_hello" && isIdentity(value.identity)) {
+          const peer = peers.get(socket)!; peer.identity = cleanIdentity(value.identity);
+          peer.runtime = value.runtime === "source" || value.runtime === "binary" ? value.runtime : undefined;
+          emit({ kind: "health", health: health() });
+        } else if (isRecord(value) && value.type === "browser_event" && isBridgeEvent(value.event)) onBrowserEvent(socket, value.event);
+      } }
       catch { socket.destroy(); }
     });
     socket.on("error", () => {});
     socket.on("close", () => {
-      clients.delete(socket); routes.delete(socket);
+      clients.delete(socket); routes.delete(socket); peers.delete(socket);
       for (const send of sends.values()) if (send.socket === socket && send.status === "dispatched") {
         send.status = "unknown"; send.error = "Browser disconnected after dispatch; inspect Messenger before retrying.";
         emit({ kind: "browser_event", event: { type: "send_result", requestId: send.id, threadId: send.threadId, status: "unknown", error: send.error } });
@@ -115,7 +157,12 @@ export async function startDaemon(options: { port?: number; stateDir?: string; s
   const admin = (principal: Principal) => { if (!principal.admin) throw new HttpError(403, "Local owner authorization required"); };
   const body = async (request: Request) => {
     if (!request.headers.get("content-type")?.startsWith("application/json")) throw new HttpError(415, "Use application/json");
-    try { return await request.json(); } catch { throw new HttpError(400, "Invalid JSON"); }
+    let value: unknown;
+    try { value = await request.json(); } catch { throw new HttpError(400, "Invalid JSON"); }
+    // Body upload is an async boundary: credentials may have been revoked while
+    // the caller was streaming it. Do not dispatch using the earlier principal.
+    authenticate(request);
+    return value;
   };
   const lookupSend = (id: string, principal: Principal) => {
     const send = sends.get(id);
@@ -159,7 +206,8 @@ export async function startDaemon(options: { port?: number; stateDir?: string; s
           if (request.headers.has("origin") || request.headers.get("host") !== http!.url.host) throw new HttpError(403, "Browser origins and non-loopback Host headers are not allowed");
           const principal = authenticate(request);
           const path = url.pathname;
-          if (request.method === "GET" && path === "/v1/status") return json({ version: 1, connected: clients.size > 0, connections: clients.size, principal: { id: principal.id, scopes: principal.scopes, admin: !!principal.admin } });
+          if (request.method === "GET" && path === "/v1/status") return json({ version: 1, connected: clients.size > 0, connections: clients.size, principal: { id: principal.id, scopes: principal.scopes, admin: !!principal.admin }, daemon: RUNTIME_BUILD });
+          if (request.method === "GET" && path === "/v1/health") { requireScope(principal, "read"); return json(health()); }
           if (request.method === "GET" && path === "/v1/state") { requireScope(principal, "read"); return json(state()); }
           if (request.method === "GET" && path === "/v1/threads") { requireScope(principal, "read"); return json([...threads.values()]); }
           const messagePath = path.match(/^\/v1\/threads\/([^/]+)\/messages$/);
@@ -233,8 +281,10 @@ export async function startDaemon(options: { port?: number; stateDir?: string; s
           }
           if (path === "/v1/tokens" && request.method === "GET") { admin(principal); return json([...tokens.values()].map(({ hash, ...entry }) => entry)); }
           if (path.startsWith("/v1/tokens/") && request.method === "DELETE") {
-            admin(principal); const id = path.slice("/v1/tokens/".length); tokens.delete(id); await persistTokens();
+            admin(principal); const id = path.slice("/v1/tokens/".length); tokens.delete(id);
+            // Close live readers even if persisting the revocation later fails.
             for (const subscriber of [...subscribers]) if (subscriber.principal.id === id) subscriber.close();
+            await persistTokens();
             return json({ revoked: true });
           }
           if (path === "/v1/shutdown" && request.method === "POST") { admin(principal); setTimeout(() => { void close(); }, 50); return json({ stopping: true }); }

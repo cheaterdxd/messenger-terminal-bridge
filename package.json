@@ -14,20 +14,26 @@
   },
   "type": "module",
   "scripts": {
-    "start": "bun src/cli.ts chat",
-    "daemon": "bun src/cli.ts daemon run",
-    "daemon:start": "bun src/cli.ts daemon start",
+    "typecheck": "tsc --noEmit",
+    "check": "bun run typecheck && bun run test",
+    "build:info": "bun scripts/build-info.ts",
+    "start": "bun scripts/build-info.ts && bun src/cli.ts chat",
+    "daemon": "bun scripts/build-info.ts && bun src/cli.ts daemon run",
+    "daemon:start": "bun scripts/build-info.ts && bun src/cli.ts daemon start",
     "daemon:stop": "bun src/cli.ts daemon stop",
-    "cli": "bun src/cli.ts",
+    "cli": "bun scripts/build-info.ts && bun src/cli.ts",
     "mcp": "bun src/cli.ts mcp",
     "install-host": "bun src/install.ts",
     "example:events": "bun examples/read-events.ts",
     "build": "bun scripts/build.ts",
     "build:all": "bun scripts/build.ts --all",
     "configure-github": "bun scripts/configure-github.ts",
-    "test": "bun test"
+    "test": "bun scripts/build-info.ts && bun test",
+    "test:browser": "bun scripts/browser-tests.ts",
+    "test:soak": "bun scripts/browser-tests.ts --soak"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@types/bun": "^1.4.5",
     "happy-dom": "^21.0.4",
     "typescript": "^7.0.2"

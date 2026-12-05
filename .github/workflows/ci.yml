@@ -36,8 +36,16 @@ jobs:
           bun-version-file: .bun-version
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
+      - name: Generate deterministic runtime metadata
+        run: bun run build:info
+      - name: Strict typecheck source, tests, scripts and examples
+        run: bun run typecheck
       - name: Test source, examples and documentation
         run: bun test
+      - name: Install isolated test Chromium
+        run: bun x playwright install --with-deps chromium
+      - name: Check browser lifecycle with local synthetic fixtures
+        run: bun run test:browser
       - name: Build host binaries and Node SDK
         run: bun run build
       - name: Smoke-test compiled lifecycle with isolated synthetic state

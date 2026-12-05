@@ -1,5 +1,7 @@
 import { TerminalUI, safeText } from "./terminal-ui.ts";
 import { BridgeClient } from "./client.ts";
+import { RUNTIME_BUILD } from "./runtime-build.ts";
+import { summarizeHealth, type RuntimeHealth } from "./runtime-health.ts";
 import type { DaemonState, SafeCommand, SendRecord } from "./api-types.ts";
 import { isBrowserCommand, type BridgeEvent, type ChatMessage, type ThreadSummary } from "./shared.ts";
 
@@ -17,6 +19,22 @@ const printedMessageIds = new Set<string>();
 
 const ui = new TerminalUI({ plain: process.argv.includes("--plain") });
 const rl = ui.readline;
+let runtimeHealth: RuntimeHealth | undefined;
+let streamConnected = false;
+let probingHealth = false;
+function displayHealth() {
+  const summary = summarizeHealth(runtimeHealth, RUNTIME_BUILD, { threadId: selectedThreadId });
+  ui.setRuntimeHealth(streamConnected ? summary : { line: "API event stream reconnecting", action: "Waiting for current state; no send is replayed. Run health/doctor for details.", warning: true });
+}
+async function refreshHealth() {
+  if (probingHealth || shuttingDown) return;
+  probingHealth = true;
+  try { runtimeHealth = await client.health({ signal: eventsAbort.signal }); }
+  catch { runtimeHealth = undefined; }
+  finally { probingHealth = false; if (!shuttingDown) displayHealth(); }
+}
+const healthTimer = setInterval(() => { void refreshHealth(); }, 5000);
+healthTimer.unref();
 
 function sendCommand(command: unknown) {
   if (!isBrowserCommand(command) || command.type === "send_message") { ui.error("Invalid command."); return; }
@@ -24,6 +42,8 @@ function sendCommand(command: unknown) {
 }
 function handleState(state: DaemonState) {
   ui.setContext({ connected: state.connected });
+  runtimeHealth = state.health;
+  displayHealth();
   handleEvent({ type: "page_snapshot", url: "daemon-cache", activeThreadId: state.activeThreadId, threads: state.threads, messages: state.messages });
 }
 function reviewValue(value: string) {
@@ -47,7 +67,9 @@ void (async () => {
     try {
       for await (const event of client.events({ signal: eventsAbort.signal })) {
         reported = false;
-        if (event.kind === "state") handleState(event.state);
+        streamConnected = true;
+        if (event.kind === "health") { runtimeHealth = event.health; displayHealth(); }
+        else if (event.kind === "state") handleState(event.state);
         else if (event.kind === "browser_event") handleEvent(event.event);
         else if (event.kind === "approval" && event.send.requestedBy !== "owner") ui.log(`Send approval requested: ${event.send.id}. Run approvals, then approve <id> to review.`);
       }
@@ -57,7 +79,9 @@ void (async () => {
         : typeof error?.code === "string" && /^[A-Z_0-9]{1,40}$/.test(error.code) ? error.code : "stream error";
     }
     if (!shuttingDown) {
+      streamConnected = false;
       ui.setContext({ connected: false });
+      displayHealth();
       if (!reported) { ui.error(`Daemon event stream disconnected (${disconnectReason}); reconnecting (no send will be retried).`); reported = true; }
       await Bun.sleep(1000);
     }
@@ -69,6 +93,7 @@ function handleEvent(event: BridgeEvent) {
   if (event.type === "page_snapshot") {
     for (const thread of event.threads) threads.set(thread.id, thread);
     if (event.activeThreadId) selectedThreadId = event.activeThreadId;
+    displayHealth();
     ui.setContext({ title: selectedThreadId ? threads.get(selectedThreadId)?.title || selectedThreadId : "No conversation selected", threadCount: threads.size });
     for (const message of event.messages) addMessage(message);
     if (event.activeThreadId) {
@@ -138,7 +163,7 @@ function showMessages(threadId: string) {
 }
 
 ui.log("Messenger Terminal Bridge — replies are sent only after confirmation.");
-ui.log("Commands: list | open <id> | send <text> | draft <text> | approvals | approve <id> | pick-send | trace on/off | refresh | help | quit");
+ui.log("Commands: list | open <id> | send <text> | draft <text> | approvals | approve <id> | pick-send | trace on/off | health | refresh | help | quit");
 rl.prompt();
 rl.on("line", line => {
   if (reviewReserved) { ui.log("Waiting for the current approval review; no additional command was executed."); rl.prompt(); return; }
@@ -183,6 +208,9 @@ rl.on("line", line => {
       else sendCommand({ type: "draft_message", threadId: selectedThreadId, text });
       break;
     }
+    case "health":
+      void refreshHealth().then(() => ui.log(JSON.stringify({ expected: RUNTIME_BUILD, observed: runtimeHealth || null, guidance: summarizeHealth(runtimeHealth, RUNTIME_BUILD, { threadId: selectedThreadId }) }, null, 2)));
+      break;
     case "approvals":
       void client.approvals().then(sends => { if (!sends.length) ui.log("No pending approvals."); for (const send of sends) ui.log(`${send.id}\nRequested by: ${send.requestedBy}\nTo: ${reviewValue(threads.get(send.threadId)?.title || send.threadId)}\nThread: ${reviewValue(send.threadId)}\nText (JSON escaped): ${reviewValue(send.text)}`); }).catch(error => ui.error(error.message));
       break;
@@ -201,7 +229,7 @@ rl.on("line", line => {
       else sendCommand({ type: "set_trace", threadId: selectedThreadId, enabled: argument.toLowerCase() === "on" });
       break;
     case "refresh": sendCommand({ type: "refresh" }); break;
-    case "help": ui.log("list — show loaded conversations\nopen <id> — switch the background Messenger tab\nsend <text> — confirm, then send a message\ndraft <text> — fill the composer only; click Send yourself in Messenger\npick-send — select the Send button in the Messenger tab (selection does not send)\ntrace on/off — trace editor state and message identity transitions (no message text)\napprovals — list external send requests awaiting owner approval\napprove <id> — review recipient/text and confirm one request\nrefresh — rescan the current Messenger page\nquit — close chat (daemon keeps running)"); break;
+    case "help": ui.log("list — show loaded conversations\nopen <id> — switch the background Messenger tab\nsend <text> — confirm, then send a message\ndraft <text> — fill the composer only; click Send yourself in Messenger\npick-send — select the Send button in the Messenger tab (selection does not send)\ntrace on/off — trace editor state and message identity transitions (no message text)\napprovals — list external send requests awaiting owner approval\napprove <id> — review recipient/text and confirm one request\nhealth — show runtime identities and suggested reload/restart action\nrefresh — rescan the current Messenger page\nquit — close chat (daemon keeps running)"); break;
     case "quit": case "exit": rl.close(); return;
     case undefined: break;
     default: ui.log("Unknown command. Type `help`.");
@@ -213,6 +241,7 @@ process.once("SIGTERM", () => rl.close());
 
 rl.on("close", () => {
   shuttingDown = true;
+  clearInterval(healthTimer);
   eventsAbort.abort();
   ui.log("Bye. Daemon is still running.");
 });

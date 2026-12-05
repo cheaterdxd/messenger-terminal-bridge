@@ -24,14 +24,15 @@ The daemon stores owner credentials in its private state directory (`owner-token
 | `send` | Queue a send request; read that client's own requests. Never approve. |
 | Owner credential | All capabilities, token management, queue review/approval and shutdown. Not issued to normal tools. |
 
-Generate credentials with `fbterm token create --name TOOL --scopes read --output tool.credentials.json`. The token is returned once; treat the output/file as secret. Revoke with `fbterm token revoke <id>`. Revocation also disconnects that client's current SSE streams. Existing in-flight browser commands are not undone by revocation.
+Generate credentials with `fbterm token create --name TOOL --scopes read --output tool.credentials.json`. The token is returned once; treat the output/file as secret. Revoke with `fbterm token revoke <id>`. Revocation also disconnects that client's current SSE streams, including when saving the revocation fails. Requests waiting for a JSON body re-check authorization before acting. If token persistence fails, HTTP 500 means disk state was not successfully updated: the token is denied in the running daemon but may still exist on disk. Repair storage and retry revocation successfully before restarting; do not treat 500 as durable revocation. Existing in-flight browser commands are not undone by revocation.
 
 ## Endpoints
 
 | Method/path | Authorization | Result |
 | --- | --- | --- |
 | `GET /v1/status` | Any valid token | Version, browser connection count and caller's own capabilities. |
-| `GET /v1/state` | read | Current connection, active thread, bounded cached threads/messages. |
+| `GET /v1/state` | read | Current connection, active thread, bounded cached threads/messages and optional health report. |
+| `GET /v1/health` | read | Schema-1 runtime identities, connections and page/editor observations. |
 | `GET /v1/threads` | read | Cached thread summaries. |
 | `GET /v1/threads/:id/messages` | read | Cached messages; URL-encode the thread ID. |
 | `GET /v1/events` | read | SSE, initial state then live events. |
@@ -47,7 +48,7 @@ Generate credentials with `fbterm token create --name TOOL --scopes read --outpu
 
 Safe commands retain the internal shapes: `refresh`, `open_thread`, `draft_message`, `pick_send_button`, `set_trace`. Requester-supplied `tabId`/extra transport fields are stripped; the daemon owns routing. Drafts require `draft`; other safe commands require `open`.
 
-Typical statuses: `400` invalid payload, `401` missing/revoked token, `403` denied capability/origin/Host, `404` unknown route/request, `409` ambiguous browser routing or consumed approval, `429` full approval queue, `503` disconnected/busy bridge. Errors are JSON `{error: "..."}`. No response indicates automatic retries are safe.
+Typical statuses: `400` invalid payload, `401` missing/revoked token, `403` denied capability/origin/Host, `404` unknown route/request, `409` ambiguous browser routing, consumed approval or explicitly incompatible component protocol, `429` full approval queue, `503` disconnected/busy bridge. Errors are JSON `{error: "..."}`. No response indicates automatic retries are safe.
 
 ## Send lifecycle
 
@@ -82,6 +83,11 @@ data: {"version":1,"sequence":1,"kind":"state","state":{"connected":false,"conne
 - `state`: initial cache on subscription and browser connection changes.
 - `browser_event`: validated internal `BridgeEvent` (`page_snapshot`, `new_message`, `send_result`, `notice`).
 - `approval`: owner subscribers only, containing a new pending request.
+- `health`: runtime metadata only, updated as component observations arrive. This is additive to API v1; clients must ignore unknown event kinds. Initial `state.health` supplies the same schema when supported.
+
+The SDK exposes `health()`. Its SSE iterator cancels both fetch and its body reader on abort, including when a transport does not release a pending body read. Closing one subscription does not close other subscribers or the native bridge.
+
+Health reports have `schema: 1`, `daemon: {version,buildId,protocol}`, `native: [{id,identity?,runtime?}]` and `pages: [{connectionId,tabId?,worker?,content?,page?,lastSeenAt}]`. A page observation has optional `threadId`, `editorAvailable`, `editorWritable` and `visibility`; `lastSeenAt` is daemon receive time. Worker-only entries have no `content`/`page` and are not evidence of a loaded tab. Metadata may be absent for legacy components. IDs/hashes are diagnostic, not authentication. Different builds remain usable when wire-compatible; explicit protocol mismatch blocks mutating dispatch, not read-only health inspection. See [runtime health](runtime-health.md) for freshness and recovery semantics.
 
 Heartbeats are SSE comments every 15 seconds. After authentication, the SSE request is explicitly exempted from Bun's normal HTTP idle timeout; otherwise the 10-second default can close it before the first heartbeat. Other HTTP requests retain their normal timeout policy. Maximum 32 subscribers; slow consumers are disconnected rather than given an unbounded queue (64 queued frames). Reconnect obtains current cached state, **not a replay log**. Sequence numbers are daemon-session ordering hints and can have gaps; `Last-Event-ID` replay is not implemented.
 

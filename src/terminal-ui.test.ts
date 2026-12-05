@@ -76,6 +76,19 @@ test("confirmation remains active and keeps its partially entered answer during 
   expect(ui.readline.getPrompt()).toBe("fbterm> ");
 });
 
+test("health warnings occupy the existing strip and preserve confirmation and cursor", async () => {
+  const { ui, input, chunks } = setup();
+  ui.readline.question("Send to Synthetic recipient? [y/N] ", () => {});
+  input.write("y");
+  ui.setRuntimeHealth({ line: "Native ok | Content script differs", action: "Reload Messenger tab", warning: true });
+  await flush();
+  expect(ui.readline.line).toBe("y");
+  expect(ui.readline.cursor).toBe(1);
+  expect(chunks.at(-1)).toContain("Content script differs");
+  expect(chunks.at(-1)).toContain("Confirm: Send to Synthetic recipient?");
+  expect(chunks.at(-1)).toContain("\x1b[15;1H");
+});
+
 test("resizing reflows messages without discarding the input", async () => {
   const { ui, input, output, chunks } = setup();
   input.write("send em ới");
